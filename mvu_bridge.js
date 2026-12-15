@@ -506,12 +506,58 @@ function formatSpecialModString(attrBonuses) {
 }
 
 function inferWeaponSlotAndKind(name, desc) {
-    const text = `${name} ${desc}`;
-    const isFirearm = /枪|步枪|手枪|霰弹|狙击|机枪|冲锋|左轮|火炮|脉冲|电磁|激光|发射器|弓|弩/.test(text);
-    const isMelee = /刀|剑|刃|斧|矛|棍|锤|匕首|爪|鞭|盾/.test(text);
-    if (isFirearm) return { kind: 'firearm', slot: /手枪|左轮|微冲/.test(text) ? '副手' : '主手' };
-    if (isMelee) return { kind: 'melee', slot: /匕首|短刀|爪/.test(text) ? '副手' : '主手' };
-    return { kind: 'armor', slot: inferArmorSlot(name, desc) };
+    const nm = String(name || '');
+    const ds = String(desc || '');
+    const text = `${nm} ${ds}`;
+
+    // 1. 名称明确是防具/穿戴物，优先按护甲部位归类，避免被描述中的“防步枪”等字眼误判为枪械
+    const armorNameRe = /甲|衣|服|背心|外套|夹克|头盔|面罩|护具|护臂|护膝|护肘|手套|护腕|战靴|靴|鞋|裤|背包|披风|腰带|插板|护甲|盾牌?/;
+    const firearmRe = /步枪|手枪|霰弹枪?|狙击枪?|机枪|冲锋枪?|微冲|左轮|卡宾枪?|来复枪?|火枪|气枪|信号枪|火炮|火箭筒|榴弹发射器|电磁枪|脉冲枪|激光枪|射线枪|等离子枪|枪械|热兵器/;
+    const polearmRe = /长枪|红缨枪|亮银枪|银枪|铁枪|木枪|竹枪|骨枪|战枪|骑枪|标枪|投枪|刺枪|鱼枪|长矛|战矛|短矛|矛|戟|槊/;
+    const meleeRe = /刀|剑|刃|斧|棍|棒|锤|匕首|爪|鞭|撬棍|工兵铲/;
+    const bowRe = /弓|弩/;
+
+    if (armorNameRe.test(nm) && !firearmRe.test(nm) && !meleeRe.test(nm) && !polearmRe.test(nm) && !bowRe.test(nm)) {
+        return { kind: 'armor', subKind: 'armor', slot: inferArmorSlot(nm, ds) };
+    }
+
+    // 2. 明确为冷兵器长枪/长柄（只要不含具体热兵器枪械词，优先识别为冷兵器长枪）
+    if (polearmRe.test(nm) && !firearmRe.test(nm)) {
+        return { kind: 'melee', subKind: 'polearm', slot: '主手' };
+    }
+
+    // 3. 明确的热兵器枪械（先看名称，再看描述；排除了“防步枪”等防具）
+    if (firearmRe.test(nm)) {
+        return { kind: 'firearm', subKind: 'firearm', slot: /手枪|左轮|微冲/.test(nm) ? '副手' : '主手' };
+    }
+
+    // 4. 弓/弩属于远程冷兵器，不应打成热兵器与5.56弹药
+    if (bowRe.test(nm)) {
+        return { kind: 'bow', subKind: 'bow', slot: '主手' };
+    }
+
+    // 5. 其余近战冷兵器
+    if (meleeRe.test(nm)) {
+        const subKind = /棍|棒|锤|撬棍/.test(nm) ? 'blunt' : 'blade';
+        return { kind: 'melee', subKind, slot: /匕首|短刀|爪/.test(nm) ? '副手' : '主手' };
+    }
+
+    // 6. 名称无特征时再结合描述兜底判断
+    if (polearmRe.test(ds) || (/枪尖|枪杆|枪头|冷兵器/.test(ds) && !firearmRe.test(ds) && !/口径|弹匣|子弹|弹药/.test(ds))) {
+        return { kind: 'melee', subKind: 'polearm', slot: '主手' };
+    }
+    if (firearmRe.test(text)) {
+        return { kind: 'firearm', subKind: 'firearm', slot: /手枪|左轮|微冲/.test(text) ? '副手' : '主手' };
+    }
+    if (bowRe.test(text)) {
+        return { kind: 'bow', subKind: 'bow', slot: '主手' };
+    }
+    if (meleeRe.test(text)) {
+        const subKind = /棍|棒|锤|撬棍/.test(text) ? 'blunt' : 'blade';
+        return { kind: 'melee', subKind, slot: /匕首|短刀|爪/.test(text) ? '副手' : '主手' };
+    }
+
+    return { kind: 'armor', subKind: 'armor', slot: inferArmorSlot(nm, ds) };
 }
 
 function inferArmorSlot(name, desc) {
@@ -1279,9 +1325,9 @@ function inferArcBlueprintMaterials(targetName, targetCategory, desc, scale = 1)
         return { ok: true, targetPath: `/物品/${item.name}`, message: `配件【${item.name}】×${qty} 已存入 MVU 背包（现有 ${total} 件）！` };
     }
 
-    // 5. 武器防具 -> 严格按热兵器 / 冷兵器 / 防具携行具生成并自动穿戴或入包
+    // 5. 武器防具 -> 严格按热兵器 / 弓弩 / 冷兵器 / 防具携行具生成并自动穿戴或入包
     if (cat === '武器防具') {
-        const { kind, slot } = inferWeaponSlotAndKind(item.name, item.desc);
+        const { kind, subKind, slot } = inferWeaponSlotAndKind(item.name, item.desc);
         statData['装备'][slot] = statData['装备'][slot] || {};
         const slotEmpty = Object.keys(statData['装备'][slot]).length === 0;
 
@@ -1340,30 +1386,89 @@ function inferArcBlueprintMaterials(targetName, targetCategory, desc, scale = 1)
                 detail: `系统随枪配发的 ${caliber}。`,
             };
             statData['物品'][caliber].count += mag * 2;
-        } else if (kind === 'melee') {
-            const atk = Math.round(22 * scale);
+        } else if (kind === 'bow') {
+            const atk = Math.round(24 * scale);
+            const arrowCaliber = '箭矢';
             obj = {
-                emoji: '🗡️',
+                emoji: '🏹',
                 count: 1,
                 quality,
                 origin,
-                weight: 1.4,
+                weight: 1.8,
                 condition: 100,
                 category: '武器弹药',
                 slot,
                 cumbersomeness: 1.5,
                 cumbersomeness_offset: 0,
                 carry_bonus: 0,
+                ammo_current: 1,
+                ammo_max: 1,
+                ammo_caliber: arrowCaliber,
                 tags: [
-                    '武器', '冷兵器',
+                    '武器', '冷兵器', '远程',
                     `攻击: ${atk}`,
-                    '关联属性: S',
-                    '伤害类型: 斩击',
-                    '有效距离: 贴身(1)',
+                    '关联属性: P',
+                    '伤害类型: 穿刺',
+                    '有效距离: 中距(18)',
+                    `口径: ${arrowCaliber}`,
                     '噪音: 无声',
                 ],
                 effects: {
-                    '凌厉斩击': '[消耗: 攻击: 6体力] [单体(敌方)] [有效距离: 贴身(1)] 挥动系统神兵发动高速劈砍，附带破甲撕裂',
+                    '静默狙射': '[消耗: 攻击: 5体力, 1发弹药] [单体(敌方)] [有效距离: 中距(18)] 无声发射箭矢精准穿刺目标要害',
+                },
+                detail: `【系统具现·${quality}】${item.desc}`,
+            };
+            upsertBagItemEntry(statData, arrowCaliber, {
+                emoji: '🏹',
+                count: 20,
+                quality: '精良',
+                origin: '原品民用',
+                weight: 0.05,
+                condition: 100,
+                category: '武器弹药',
+                slot: '',
+                cumbersomeness: 0,
+                cumbersomeness_offset: 0,
+                carry_bonus: 0,
+                tags: ['弹药', `口径: ${arrowCaliber}`],
+                effects: {},
+                detail: '系统随弓弩配发的箭矢。',
+            });
+        } else if (kind === 'melee') {
+            const atk = Math.round(22 * scale);
+            const isPolearm = subKind === 'polearm';
+            const isBlunt = subKind === 'blunt';
+            const dmgType = isPolearm ? '穿刺' : isBlunt ? '钝击' : '斩击';
+            const effDist = isPolearm ? '近距(2)' : '贴身(1)';
+            const moveName = isPolearm ? '贯喉突刺' : isBlunt ? '重击砸落' : '凌厉斩击';
+            const moveDesc = isPolearm
+                ? '挺枪疾刺，凭借长柄优势在中近距离精准贯穿目标要害'
+                : isBlunt
+                    ? '蓄力沉重砸击，附带强力震荡与破甲钝伤'
+                    : '挥动系统神兵发动高速劈砍，附带破甲撕裂';
+            obj = {
+                emoji: isPolearm ? '🔱' : isBlunt ? '🏏' : '🗡️',
+                count: 1,
+                quality,
+                origin,
+                weight: isPolearm ? 2.2 : 1.4,
+                condition: 100,
+                category: '武器弹药',
+                slot,
+                cumbersomeness: isPolearm ? 2.0 : 1.5,
+                cumbersomeness_offset: 0,
+                carry_bonus: 0,
+                tags: [
+                    '武器', '冷兵器',
+                    ...(isPolearm ? ['长柄'] : []),
+                    `攻击: ${atk}`,
+                    '关联属性: S',
+                    `伤害类型: ${dmgType}`,
+                    `有效距离: ${effDist}`,
+                    '噪音: 无声',
+                ],
+                effects: {
+                    [moveName]: `[消耗: 攻击: 6体力] [单体(敌方)] [有效距离: ${effDist}] ${moveDesc}`,
                 },
                 detail: `【系统具现·${quality}】${item.desc}`,
             };
