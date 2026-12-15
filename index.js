@@ -62,6 +62,7 @@ import {
     MVU_TRAIT_AWAKEN_COST,
     findLatestMvuRecord,
     commitMvuRecord,
+    isInternalMvuCommit,
     extractJmzqDigest,
     allocateMvuSpecial,
     applyMvuEmergencyAction,
@@ -2572,6 +2573,7 @@ async function initExtension() {
     if (typeof globalThis.eventOn === 'function') {
         try {
             globalThis.eventOn(mvuEventName, async () => {
+                if (isInternalMvuCommit()) return;
                 const state = getState();
                 if (!getGlobalSettings().enabled || !state.enabled) return;
                 const currentCtx = getSTContext();

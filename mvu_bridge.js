@@ -155,41 +155,131 @@ export function isJmzqStatData(statData) {
     );
 }
 
+let internalCommitDepth = 0;
+
+export function isInternalMvuCommit() {
+    return internalCommitDepth > 0;
+}
+
 /**
  * 从 SillyTavern 当前对话倒序查找最新含《缄默之秋3.5》MVU stat_data 的楼层
+ * 优先定位最新 AI 消息楼层（与角色卡状态栏 resolveMvuEnvelope 一致），并记录尾随的用户楼层
  */
 export function findLatestMvuRecord(stContext, mvuGlobal = globalThis.Mvu) {
     const chat = Array.isArray(stContext?.chat) ? stContext.chat : [];
     const maxFloor = chat.length - 1;
+    const trailingUserFloors = [];
+    for (let i = maxFloor; i >= 0; i--) {
+        if (!chat[i]?.is_user) break;
+        trailingUserFloors.push(i);
+    }
 
-    if (mvuGlobal && typeof mvuGlobal.getMvuData === 'function') {
-        const floorCandidates = maxFloor >= 0
-            ? Array.from({ length: Math.min(20, maxFloor + 1) }, (_, idx) => maxFloor - idx)
-            : ['latest', -1, -2, -3];
-        for (const fid of floorCandidates) {
+    const readFloorBundle = (fid) => {
+        if (mvuGlobal && typeof mvuGlobal.getMvuData === 'function') {
             try {
                 const bundle = mvuGlobal.getMvuData({ type: 'message', message_id: fid });
-                if (isJmzqStatData(bundle?.stat_data)) {
-                    const resolvedFloor = typeof fid === 'number' ? fid : Math.max(0, maxFloor);
-                    return { floor: resolvedFloor, bundle: deepClone(bundle), statData: null };
-                }
+                if (isJmzqStatData(bundle?.stat_data)) return bundle;
             } catch {
-                // 忽略单楼层读取异常，继续向下寻找
+                // 忽略单楼层读取异常
+            }
+        }
+        if (typeof fid === 'number' && chat[fid]?.variables) {
+            const msg = chat[fid];
+            const bundle = Array.isArray(msg.variables) ? msg.variables[msg.swipe_id || 0] : msg.variables;
+            if (isJmzqStatData(bundle?.stat_data)) return bundle;
+        }
+        return null;
+    };
+
+    if (maxFloor >= 0) {
+        const minScan = Math.max(0, maxFloor - 25);
+        // 1. 优先找最新含 stat_data 的 AI 楼层
+        for (let i = maxFloor; i >= minScan; i--) {
+            if (chat[i]?.is_user) continue;
+            const bundle = readFloorBundle(i);
+            if (bundle) {
+                return {
+                    floor: i,
+                    trailingUserFloors: trailingUserFloors.filter((uf) => uf > i),
+                    bundle: deepClone(bundle),
+                    statData: null,
+                };
+            }
+        }
+        // 2. 兜底找任意含 stat_data 的楼层
+        for (let i = maxFloor; i >= minScan; i--) {
+            const bundle = readFloorBundle(i);
+            if (bundle) {
+                return { floor: i, trailingUserFloors: [], bundle: deepClone(bundle), statData: null };
+            }
+        }
+    } else {
+        for (const fid of ['latest', -1, -2, -3]) {
+            const bundle = readFloorBundle(fid);
+            if (bundle) {
+                return { floor: 0, trailingUserFloors: [], bundle: deepClone(bundle), statData: null };
             }
         }
     }
 
-    for (let i = maxFloor; i >= 0; i--) {
-        const msg = chat[i];
-        const vars = msg?.variables;
-        if (!vars) continue;
-        const bundle = Array.isArray(vars) ? vars[msg.swipe_id || 0] : vars;
-        if (isJmzqStatData(bundle?.stat_data)) {
-            return { floor: i, bundle: deepClone(bundle), statData: null };
-        }
-    }
-
     return null;
+}
+
+function writeVariablesDirect(stContext, floor, bundle) {
+    const msg = stContext?.chat?.[floor];
+    if (!msg?.variables) return false;
+    if (Array.isArray(msg.variables)) {
+        msg.variables[msg.swipe_id || 0] = deepClone(bundle);
+    } else {
+        msg.variables = deepClone(bundle);
+    }
+    return true;
+}
+
+function notifyLiveStatusBarRefresh(record, stContext, mvuGlobal) {
+    internalCommitDepth += 1;
+    try {
+        const mvuEndEvent = mvuGlobal?.events?.VARIABLE_UPDATE_ENDED || 'mag_variable_update_ended';
+        if (typeof globalThis.eventEmit === 'function') {
+            try {
+                globalThis.eventEmit(mvuEndEvent, record.bundle, record.bundle);
+            } catch {
+                // 忽略事件监听内部异常
+            }
+        }
+        if (typeof stContext?.eventSource?.emit === 'function' && stContext?.eventTypes?.MESSAGE_UPDATED) {
+            try {
+                stContext.eventSource.emit(stContext.eventTypes.MESSAGE_UPDATED, record.floor);
+            } catch {
+                // 忽略
+            }
+        }
+        if (typeof globalThis.eventEmit === 'function') {
+            try {
+                globalThis.eventEmit('message_updated', record.floor);
+            } catch {
+                // 忽略
+            }
+        }
+        if (typeof document !== 'undefined') {
+            const frames = document.querySelectorAll(`.mes[mesid="${record.floor}"] iframe`);
+            frames.forEach((frame) => {
+                try {
+                    const win = frame.contentWindow;
+                    if (!win) return;
+                    if (typeof win.renderUI === 'function' && record.bundle?.stat_data) {
+                        win.renderUI(record.bundle.stat_data);
+                    } else if (typeof win.refreshStatusBar === 'function') {
+                        win.refreshStatusBar();
+                    }
+                } catch {
+                    // 忽略跨域或已销毁 iframe
+                }
+            });
+        }
+    } finally {
+        internalCommitDepth = Math.max(0, internalCommitDepth - 1);
+    }
 }
 
 export async function commitMvuRecord(record, stContext, mvuGlobal = globalThis.Mvu) {
@@ -204,14 +294,13 @@ export async function commitMvuRecord(record, stContext, mvuGlobal = globalThis.
         }
     }
     if (!ok) {
-        const msg = stContext?.chat?.[record.floor];
-        if (msg?.variables) {
-            if (Array.isArray(msg.variables)) {
-                msg.variables[msg.swipe_id || 0] = record.bundle;
-            } else {
-                msg.variables = record.bundle;
+        ok = writeVariablesDirect(stContext, record.floor, record.bundle);
+    }
+    if (ok && Array.isArray(record.trailingUserFloors)) {
+        for (const uf of record.trailingUserFloors) {
+            if (stContext?.chat?.[uf]?.variables) {
+                writeVariablesDirect(stContext, uf, record.bundle);
             }
-            ok = true;
         }
     }
     if (ok && typeof stContext?.saveChat === 'function') {
@@ -220,6 +309,9 @@ export async function commitMvuRecord(record, stContext, mvuGlobal = globalThis.
         } catch {
             // 忽略后台保存异常，不阻塞已写入的变量状态
         }
+    }
+    if (ok) {
+        notifyLiveStatusBarRefresh(record, stContext, mvuGlobal);
     }
     return ok;
 }
