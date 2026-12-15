@@ -98,6 +98,7 @@ let lastGachaResults = [];
 let subApiBusy = false;
 let showSubApiKey = false;
 let subApiTestStatus = null; // { ok: boolean, message: string } | null
+let shopSearchStatus = null; // { ok: boolean, message: string } | null
 let subApiAskAnswer = '';
 let questGenHint = '';
 let subApiModelFilter = '';
@@ -855,6 +856,11 @@ function renderShopTab(state) {
                 <button class="wns-btn" data-action="subapi-random-shop" ${subApiBusy ? 'disabled' : ''}>🎲 随机世界货架</button>
                 ${unpinnedCount > 0 ? `<button class="wns-btn rose" data-action="clear-unpinned-shop">🧹 清空未锁定 (${unpinnedCount})</button>` : ''}
             </div>
+            ${shopSearchStatus ? `
+                <div class="wns-status-banner ${shopSearchStatus.ok ? 'ok' : 'err'}" style="margin-top:4px;">
+                    ${escapeHtml(shopSearchStatus.message)}
+                </div>
+            ` : ''}
         </div>
 
         <div class="wns-toolbar">
@@ -1650,7 +1656,12 @@ async function handleModalClick(e) {
                 cfg.extraPrompt,
                 getMvuDigestSafe(),
             );
-            const res = await callSubApi(cfg, messages, { stContext: getSTContext(), stRequestHeaders: stRequestHeadersFn });
+            const res = await callSubApi(cfg, messages, {
+                stContext: getSTContext(),
+                stRequestHeaders: stRequestHeadersFn,
+                minMaxTokens: 4096,
+                timeoutMs: 90000,
+            });
             subApiBusy = false;
             if (!res.ok) {
                 showToast(`副API锻造抽奖失败（已保护通用点未扣费）：${res.error}`, '【副API错误】');
@@ -1891,6 +1902,7 @@ async function handleModalClick(e) {
             }
 
             subApiBusy = true;
+            shopSearchStatus = { ok: true, message: `正在连接副API（${cfg.model || cfg.provider}）生成商品，请稍候...` };
             renderModal();
             const messages = buildShopGenMessages(
                 state,
@@ -1904,9 +1916,15 @@ async function handleModalClick(e) {
                 cfg.extraPrompt,
                 getMvuDigestSafe(),
             );
-            const res = await callSubApi(cfg, messages, { stContext: getSTContext(), stRequestHeaders: stRequestHeadersFn });
+            const res = await callSubApi(cfg, messages, {
+                stContext: getSTContext(),
+                stRequestHeaders: stRequestHeadersFn,
+                minMaxTokens: 4096,
+                timeoutMs: 90000,
+            });
             subApiBusy = false;
             if (!res.ok) {
+                shopSearchStatus = { ok: false, message: `检索失败（${res.latencyMs}ms）：${res.error}` };
                 showToast(`轮回检索失败：${res.error}`, '【副API错误】');
                 break;
             }
@@ -1914,10 +1932,13 @@ async function handleModalClick(e) {
             const added = addGeneratedShopItems(state, parsedItems, { replaceUnpinned: true });
             if (added.length > 0) {
                 activeShopCategory = '全部';
+                shopSearchStatus = { ok: true, message: `已成功生成 ${added.length} 件商品（耗时 ${res.latencyMs}ms）。` };
                 showToast(`轮回检索终端已为你实时生成 ${added.length} 件商品！`, '【检索完成】');
                 needSave = true;
             } else {
-                showToast('副API返回格式未能解析出商品，请重试或调整模型温度。', '【解析提示】');
+                const preview = String(res.text || '').replace(/\s+/g, ' ').slice(0, 160);
+                shopSearchStatus = { ok: false, message: `副API返回格式未能解析出商品（原始返回预览：${preview || '空'}）` };
+                showToast('副API返回格式未能解析出商品，详情见检索终端下方提示。', '【解析提示】');
             }
             break;
         }

@@ -8,7 +8,7 @@ export const DEFAULT_SUB_API_SETTINGS = {
     model: 'gpt-4o-mini',
     stProfileId: '',
     temperature: 0.4,
-    maxTokens: 1024,
+    maxTokens: 4096,
     contextTurns: 4,
     autoJudgeMode: 'manual', // 按需触发：仅用于生成任务、专属成就、商城、抽奖与技能推演
     allowPlotAutoTrigger: true,
@@ -279,8 +279,9 @@ function extractGeminiText(data) {
     return '';
 }
 
-export async function callSubApi(config, messages, { stContext = null, stRequestHeaders = null, fetchImpl = globalThis.fetch, timeoutMs = 45000 } = {}) {
+export async function callSubApi(config, messages, { stContext = null, stRequestHeaders = null, fetchImpl = globalThis.fetch, timeoutMs = 90000, minMaxTokens = 0 } = {}) {
     const cfg = ensureSubApiSettings(config);
+    const effectiveMaxTokens = Math.max(cfg.maxTokens, Number(minMaxTokens) || 0);
     const started = Date.now();
     const msgList = Array.isArray(messages) ? messages : [];
 
@@ -295,7 +296,7 @@ export async function callSubApi(config, messages, { stContext = null, stRequest
             }
             const res = await svc.sendRequest(cfg.stProfileId, {
                 messages: msgList,
-                max_tokens: cfg.maxTokens,
+                max_tokens: effectiveMaxTokens,
                 temperature: cfg.temperature,
             });
             const text = typeof res === 'string'
@@ -324,55 +325,85 @@ export async function callSubApi(config, messages, { stContext = null, stRequest
 
         try {
             if (cfg.provider === 'openai') {
-                const base = normalizeOpenAiBaseUrl(cfg.apiUrl);
-                if (typeof stRequestHeaders === 'function') {
+                const candidates = buildOpenAiUrlCandidates(cfg.apiUrl);
+                let lastError = '未能连接到 OpenAI 兼容接口';
+
+                for (const base of candidates) {
+                    if (typeof stRequestHeaders === 'function') {
+                        try {
+                            const proxyRes = await fetchImpl('/api/backends/chat-completions/generate', {
+                                method: 'POST',
+                                headers: stRequestHeaders(),
+                                signal: controller?.signal,
+                                body: JSON.stringify({
+                                    chat_completion_source: 'custom',
+                                    custom_url: base,
+                                    custom_include_headers: cfg.apiKey ? `Authorization: Bearer ${cfg.apiKey}` : '',
+                                    model: cfg.model || 'gpt-4o-mini',
+                                    messages: msgList,
+                                    temperature: cfg.temperature,
+                                    max_tokens: effectiveMaxTokens,
+                                    stream: false,
+                                }),
+                            });
+                            if (proxyRes.ok) {
+                                const data = await proxyRes.json();
+                                const text = (extractOpenAiText(data) || data?.content || '').trim();
+                                if (text) return { ok: true, text, latencyMs: Date.now() - started, error: '' };
+                                const hasReasoning = Boolean(data?.choices?.[0]?.message?.reasoning_content || data?.choices?.[0]?.message?.reasoning);
+                                lastError = hasReasoning
+                                    ? '模型思考过程耗尽了 Max Tokens（未输出正文），请在副API设置中调大 Max Tokens（建议 4096+）或换用非思考快速模型'
+                                    : '模型返回内容为空';
+                                continue;
+                            }
+                            const errBody = await proxyRes.text().catch(() => '');
+                            lastError = `代理 HTTP ${proxyRes.status}: ${errBody.slice(0, 220)}`;
+                            if (proxyRes.status !== 404) {
+                                // 若非路径 404 且非 CORS，尝试下一个候选或直连前保留真实错误
+                            }
+                        } catch (proxyErr) {
+                            if (proxyErr?.name === 'AbortError') throw proxyErr;
+                            lastError = proxyErr?.message || String(proxyErr);
+                        }
+                    }
+
                     try {
-                        const proxyRes = await fetchImpl('/api/backends/chat-completions/generate', {
+                        const headers = { 'Content-Type': 'application/json' };
+                        if (cfg.apiKey) headers.Authorization = `Bearer ${cfg.apiKey}`;
+                        const res = await fetchImpl(`${base}/chat/completions`, {
                             method: 'POST',
-                            headers: stRequestHeaders(),
+                            headers,
                             signal: controller?.signal,
                             body: JSON.stringify({
-                                chat_completion_source: 'custom',
-                                custom_url: base,
-                                custom_include_headers: cfg.apiKey ? `Authorization: Bearer ${cfg.apiKey}` : '',
                                 model: cfg.model || 'gpt-4o-mini',
                                 messages: msgList,
                                 temperature: cfg.temperature,
-                                max_tokens: cfg.maxTokens,
+                                max_tokens: effectiveMaxTokens,
                                 stream: false,
                             }),
                         });
-                        if (proxyRes.ok) {
-                            const data = await proxyRes.json();
-                            const text = (extractOpenAiText(data) || data?.content || '').trim();
-                            if (text) return { ok: true, text, latencyMs: Date.now() - started, error: '' };
+                        if (!res.ok) {
+                            const errText = await res.text().catch(() => '');
+                            lastError = `HTTP ${res.status}: ${errText.slice(0, 220)}`;
+                            continue;
                         }
-                    } catch {
-                        // 后端代理失败时继续尝试浏览器直连
+                        const data = await res.json();
+                        const text = extractOpenAiText(data).trim();
+                        if (text) return { ok: true, text, latencyMs: Date.now() - started, error: '' };
+                        const hasReasoning = Boolean(data?.choices?.[0]?.message?.reasoning_content || data?.choices?.[0]?.message?.reasoning);
+                        lastError = hasReasoning
+                            ? '模型思考过程耗尽了 Max Tokens（未输出正文），请在副API设置中调大 Max Tokens（建议 4096+）或换用非思考快速模型'
+                            : '模型返回内容为空';
+                    } catch (directErr) {
+                        if (directErr?.name === 'AbortError') throw directErr;
+                        // 仅当还没有代理拿到更有价值的 HTTP 错误时覆盖
+                        if (!lastError || lastError === '未能连接到 OpenAI 兼容接口') {
+                            lastError = directErr?.message || String(directErr);
+                        }
                     }
                 }
 
-                const headers = { 'Content-Type': 'application/json' };
-                if (cfg.apiKey) headers.Authorization = `Bearer ${cfg.apiKey}`;
-                const res = await fetchImpl(`${base}/chat/completions`, {
-                    method: 'POST',
-                    headers,
-                    signal: controller?.signal,
-                    body: JSON.stringify({
-                        model: cfg.model || 'gpt-4o-mini',
-                        messages: msgList,
-                        temperature: cfg.temperature,
-                        max_tokens: cfg.maxTokens,
-                        stream: false,
-                    }),
-                });
-                if (!res.ok) {
-                    const errText = await res.text().catch(() => '');
-                    return { ok: false, text: '', latencyMs: Date.now() - started, error: `HTTP ${res.status}: ${errText.slice(0, 220)}` };
-                }
-                const data = await res.json();
-                const text = extractOpenAiText(data).trim();
-                return { ok: Boolean(text), text, latencyMs: Date.now() - started, error: text ? '' : '模型返回内容为空' };
+                return { ok: false, text: '', latencyMs: Date.now() - started, error: lastError };
             }
 
             if (cfg.provider === 'gemini') {
@@ -658,36 +689,109 @@ export function buildGachaForgeMessages(state, slots = [], { themeLabel = '诸�
 
 export function parseSubApiItemsPayload(text) {
     if (!text || typeof text !== 'string') return [];
-    let cleaned = text.trim();
-    // 剥离 markdown 代码块
-    cleaned = cleaned.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
 
-    const tryParse = (str) => {
-        try {
-            const parsed = JSON.parse(str);
-            if (Array.isArray(parsed)) return parsed;
-            if (parsed && typeof parsed === 'object') {
-                if (Array.isArray(parsed.items)) return parsed.items;
-                return [parsed];
+    // 1. 剥离思考模型可能输出的 <think> / <thought> 标签
+    let cleaned = text
+        .replace(/<think>[\s\S]*?<\/think>/gi, '')
+        .replace(/<thought>[\s\S]*?<\/thought>/gi, '')
+        .trim();
+
+    const unwrapArray = (parsed) => {
+        if (Array.isArray(parsed)) return parsed;
+        if (parsed && typeof parsed === 'object') {
+            for (const key of ['items', 'goods', 'products', 'list', 'data', 'results', 'shop', 'prizes']) {
+                if (Array.isArray(parsed[key])) return parsed[key];
             }
-        } catch {
-            return null;
+            const firstArr = Object.values(parsed).find((v) => Array.isArray(v));
+            if (firstArr) return firstArr;
+            if (parsed.name) return [parsed];
         }
         return null;
     };
 
-    const direct = tryParse(cleaned);
+    const tryParse = (str) => {
+        if (!str) return null;
+        const candidates = [
+            str.trim(),
+            str.trim().replace(/,\s*([}\]])/g, '$1'), // 修复尾逗号
+        ];
+        for (const cand of candidates) {
+            try {
+                const res = unwrapArray(JSON.parse(cand));
+                if (res && res.length > 0) return res;
+            } catch {
+                // 继续尝试下一个候选
+            }
+        }
+        return null;
+    };
+
+    // 2. 优先提取正文中的 ```json ... ``` 或 ``` ... ``` 代码块
+    const fenceMatches = [...cleaned.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)];
+    for (const m of fenceMatches) {
+        const res = tryParse(m[1]);
+        if (res) return res;
+    }
+
+    // 3. 剥离首尾代码块外壳后直接尝试解析
+    const stripped = cleaned.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+    const direct = tryParse(stripped);
     if (direct) return direct;
 
-    // 尝试提取最外层 [...]
-    const startArr = cleaned.indexOf('[');
-    const endArr = cleaned.lastIndexOf(']');
+    // 4. 提取最外层 [...]
+    const startArr = stripped.indexOf('[');
+    const endArr = stripped.lastIndexOf(']');
     if (startArr !== -1 && endArr > startArr) {
-        const sliced = tryParse(cleaned.slice(startArr, endArr + 1));
+        const sliced = tryParse(stripped.slice(startArr, endArr + 1));
         if (sliced) return sliced;
     }
 
-    // 兜底：若模型输出了 [SYS:SHOP_ADD|...] 标签
+    // 5. 截断 JSON 数组恢复：逐个扫描并解析已经完整闭合的 {...} 对象
+    if (startArr !== -1) {
+        const recovered = [];
+        const src = stripped.slice(startArr);
+        let depth = 0;
+        let inStr = false;
+        let escaped = false;
+        let objStart = -1;
+        for (let i = 0; i < src.length; i++) {
+            const ch = src[i];
+            if (escaped) {
+                escaped = false;
+                continue;
+            }
+            if (ch === '\\' && inStr) {
+                escaped = true;
+                continue;
+            }
+            if (ch === '"') {
+                inStr = !inStr;
+                continue;
+            }
+            if (inStr) continue;
+            if (ch === '{') {
+                if (depth === 0) objStart = i;
+                depth += 1;
+            } else if (ch === '}') {
+                depth -= 1;
+                if (depth === 0 && objStart !== -1) {
+                    const objStr = src.slice(objStart, i + 1).replace(/,\s*([}\]])/g, '$1');
+                    try {
+                        const obj = JSON.parse(objStr);
+                        if (obj && typeof obj === 'object' && obj.name) {
+                            recovered.push(obj);
+                        }
+                    } catch {
+                        // 忽略单个损坏对象
+                    }
+                    objStart = -1;
+                }
+            }
+        }
+        if (recovered.length > 0) return recovered;
+    }
+
+    // 6. 兜底：若模型输出了 [SYS:SHOP_ADD|...] 标签
     const tags = parseSystemTags(text).filter((t) => t.command === 'SHOP_ADD');
     if (tags.length > 0) {
         return tags.map((t) => ({
