@@ -194,24 +194,34 @@ export function findLatestMvuRecord(stContext, mvuGlobal = globalThis.Mvu) {
 
 export async function commitMvuRecord(record, stContext, mvuGlobal = globalThis.Mvu) {
     if (!record?.bundle?.stat_data) return false;
+    let ok = false;
     if (mvuGlobal && typeof mvuGlobal.replaceMvuData === 'function') {
         try {
             await mvuGlobal.replaceMvuData(record.bundle, { type: 'message', message_id: record.floor });
-            return true;
+            ok = true;
         } catch (err) {
             console.warn('[万界至高系统] Mvu.replaceMvuData 失败，尝试直接写回 chat.variables:', err);
         }
     }
-    const msg = stContext?.chat?.[record.floor];
-    if (msg?.variables) {
-        if (Array.isArray(msg.variables)) {
-            msg.variables[msg.swipe_id || 0] = record.bundle;
-        } else {
-            msg.variables = record.bundle;
+    if (!ok) {
+        const msg = stContext?.chat?.[record.floor];
+        if (msg?.variables) {
+            if (Array.isArray(msg.variables)) {
+                msg.variables[msg.swipe_id || 0] = record.bundle;
+            } else {
+                msg.variables = record.bundle;
+            }
+            ok = true;
         }
-        return true;
     }
-    return false;
+    if (ok && typeof stContext?.saveChat === 'function') {
+        try {
+            await stContext.saveChat();
+        } catch {
+            // 忽略后台保存异常，不阻塞已写入的变量状态
+        }
+    }
+    return ok;
 }
 
 export function extractJmzqDigest(statData, sysState = null) {
@@ -954,15 +964,48 @@ export function materializeSkillToMvu(statData, skill) {
     return { ok: true, targetPath: `/技能/${skill.name}`, message: `【${skill.name}】(MVU Lv.${lv}·威力${power}) 已写入 MVU 技能栏（可在战斗行动选择器中使用）！` };
 }
 
+function upsertBagItemEntry(statData, name, entry) {
+    statData['物品'] = statData['物品'] || {};
+    const existing = statData['物品'][name];
+    const addCount = Math.max(1, Number(entry?.count) || 1);
+    if (existing && typeof existing === 'object' && !Array.isArray(existing) && existing.category === entry.category) {
+        existing.count = (Number(existing.count) || 1) + addCount;
+        return existing.count;
+    }
+    statData['物品'][name] = { ...entry, count: addCount };
+    return addCount;
+}
+
 export function materializeItemToMvu(statData, item, { qty = 1, forceBag = false, swapOccupiedEquip = false } = {}) {
     if (!isJmzqStatData(statData) || !item?.name) return { ok: false, reason: '无效的 MVU 状态或物品' };
+    statData['物品'] = statData['物品'] || {};
+    statData['装备'] = statData['装备'] || {};
     const quality = RARITY_TO_QUALITY[item.rarity] || '普通';
     const origin = RARITY_TO_ORIGIN[item.rarity] || '原品民用';
     const scale = RARITY_POWER_SCALE[item.rarity] || 1.0;
     const cat = item.category || '基础补给';
 
-    // 1. 义体改造 -> 写入特质(自定义 + 属性修正) + 技能(主动模块)
+    // 1. 义体改造 -> forceBag 时入 /物品 背包；否则直接植入特质 + 超频技能
     if (cat === '义体改造') {
+        if (forceBag) {
+            const total = upsertBagItemEntry(statData, item.name, {
+                emoji: '🦾',
+                count: qty,
+                quality,
+                origin: '原品军用',
+                weight: 0.8,
+                condition: 100,
+                category: '工具零件',
+                slot: '',
+                cumbersomeness: 0,
+                cumbersomeness_offset: 0,
+                carry_bonus: 0,
+                tags: ['义体组件'],
+                effects: { '义体说明': item.desc || '系统具现的黑科技义体改造模块（未植入）。' },
+                detail: `【系统具现·${quality}】${item.desc}`,
+            });
+            return { ok: true, targetPath: `/物品/${item.name}`, message: `义体组件【${item.name}】×${qty} 已移入终端背包（现有 ${total} 件）！` };
+        }
         statData['特质'] = statData['特质'] || { 正面: [], 负面: [], 中性: [], 自定义: [], 自定义详情: {} };
         const traitKey = `[系统义体]${item.name}`;
         if (!statData['特质']['自定义'].includes(traitKey)) {
@@ -989,8 +1032,27 @@ export function materializeItemToMvu(statData, item, { qty = 1, forceBag = false
         return { ok: true, targetPath: `/特质/自定义/${traitKey}`, message: `义体【${item.name}】已植入 MVU 特质栏并注册战斗超频招式！` };
     }
 
-    // 2. 载具机甲 -> 写入 /载具/{name}
+    // 2. 载具机甲 -> forceBag 时入 /物品 背包；否则部署至 /载具/{name}
     if (cat === '载具机甲') {
+        if (forceBag) {
+            const total = upsertBagItemEntry(statData, item.name, {
+                emoji: '🚗',
+                count: qty,
+                quality,
+                origin: '原品军用',
+                weight: 5.0,
+                condition: 100,
+                category: '工具零件',
+                slot: '',
+                cumbersomeness: 0,
+                cumbersomeness_offset: 0,
+                carry_bonus: 0,
+                tags: ['载具核心'],
+                effects: { '载具说明': item.desc || '收纳状态的系统载具/机甲核心。' },
+                detail: `【系统具现·${quality}】${item.desc}`,
+            });
+            return { ok: true, targetPath: `/物品/${item.name}`, message: `载具核心【${item.name}】×${qty} 已移入终端背包（现有 ${total} 件）！` };
+        }
         const vType = inferVehicleType(item.name, item.desc);
         const maxDur = Math.round(650 * scale);
         statData['载具'] = statData['载具'] || {};
@@ -1179,24 +1241,26 @@ function inferArcBlueprintMaterials(targetName, targetCategory, desc, scale = 1)
             return { ok: true, targetPath: `/物品/载具配件/${item.name}`, message: `车载配件【${item.name}】已存入 MVU /物品/载具配件！` };
         }
 
-        const mainHand = statData['装备']?.['主手'] || {};
-        const mainWeaponKey = Object.keys(mainHand)[0];
-        if (mainWeaponKey && mainHand[mainWeaponKey]) {
-            const wp = mainHand[mainWeaponKey];
-            wp.tags = Array.isArray(wp.tags) ? wp.tags : [];
-            const modTag = `改装: ${item.name}`;
-            if (!wp.tags.includes(modTag)) wp.tags.push(modTag);
-            if (/消音|抑制/.test(item.name)) {
-                wp.tags = wp.tags.filter((t) => !/^噪音\s*[:：]/.test(t));
-                wp.tags.push('噪音: 低(消音)');
-            } else if (/瞄具|红点|全息|倍镜|握把/.test(item.name)) {
-                wp.tags.push('命中修正: +2');
+        if (!forceBag) {
+            const mainHand = statData['装备']?.['主手'] || {};
+            const mainWeaponKey = Object.keys(mainHand)[0];
+            if (mainWeaponKey && mainHand[mainWeaponKey]) {
+                const wp = mainHand[mainWeaponKey];
+                wp.tags = Array.isArray(wp.tags) ? wp.tags : [];
+                const modTag = `改装: ${item.name}`;
+                if (!wp.tags.includes(modTag)) wp.tags.push(modTag);
+                if (/消音|抑制/.test(item.name)) {
+                    wp.tags = wp.tags.filter((t) => !/^噪音\s*[:：]/.test(t));
+                    wp.tags.push('噪音: 低(消音)');
+                } else if (/瞄具|红点|全息|倍镜|握把/.test(item.name)) {
+                    wp.tags.push('命中修正: +2');
+                }
+                wp.detail = `${wp.detail || ''} [已加装系统配件: ${item.name}]`.trim();
+                return { ok: true, targetPath: `/装备/主手/${mainWeaponKey}`, message: `配件【${item.name}】已按 MVU 改装烘焙法加装至主手武器【${mainWeaponKey}】！` };
             }
-            wp.detail = `${wp.detail || ''} [已加装系统配件: ${item.name}]`.trim();
-            return { ok: true, targetPath: `/装备/主手/${mainWeaponKey}`, message: `配件【${item.name}】已按 MVU 改装烘焙法加装至主手武器【${mainWeaponKey}】！` };
         }
 
-        statData['物品'][item.name] = {
+        const total = upsertBagItemEntry(statData, item.name, {
             emoji: '🔧',
             count: qty,
             quality,
@@ -1211,8 +1275,8 @@ function inferArcBlueprintMaterials(targetName, targetCategory, desc, scale = 1)
             tags: ['武器配件'],
             effects: {},
             detail: `【系统具现·${quality}】${item.desc}`,
-        };
-        return { ok: true, targetPath: `/物品/${item.name}`, message: `配件【${item.name}】已存入 MVU 背包！` };
+        });
+        return { ok: true, targetPath: `/物品/${item.name}`, message: `配件【${item.name}】×${qty} 已存入 MVU 背包（现有 ${total} 件）！` };
     }
 
     // 5. 武器防具 -> 严格按热兵器 / 冷兵器 / 防具携行具生成并自动穿戴或入包
@@ -1352,7 +1416,7 @@ function inferArcBlueprintMaterials(targetName, targetCategory, desc, scale = 1)
             for (const oldKey of Object.keys(statData['装备'][slot])) {
                 const oldObj = statData['装备'][slot][oldKey];
                 if (oldObj) {
-                    statData['物品'][oldKey] = oldObj;
+                    upsertBagItemEntry(statData, oldKey, oldObj);
                 }
                 delete statData['装备'][slot][oldKey];
             }
@@ -1415,7 +1479,7 @@ function inferArcBlueprintMaterials(targetName, targetCategory, desc, scale = 1)
 
 // ==================== 系统背包转移至终端装备栏 / 背包栏 ====================
 
-export function transferItemToMvu(statData, sysState, itemId, { target = 'auto', qty = null } = {}) {
+export function transferItemToMvu(statData, sysState, itemId, { target = 'auto', qty = null, deferDeduct = false } = {}) {
     if (!isJmzqStatData(statData)) return { ok: false, reason: '当前对话未检测到《缄默之秋3.5》MVU 数据' };
     const idx = (sysState.inventory || []).findIndex((it) => it.id === itemId);
     if (idx === -1) return { ok: false, reason: '系统背包中不存在该物品' };
@@ -1434,32 +1498,51 @@ export function transferItemToMvu(statData, sysState, itemId, { target = 'auto',
     });
     if (!res.ok) return res;
 
-    item.count = (Number(item.count) || 1) - moveQty;
-    if (item.count <= 0) {
-        sysState.inventory.splice(idx, 1);
-    }
-
     const msg = `已将系统背包的【${item.name}】×${moveQty} 转移至终端（${res.targetPath}）！`;
-    addLog(sysState, 'item', msg);
-    pushPendingAction(sysState, `宿主将系统造物【${item.name}】×${moveQty} 转移到了随身终端装备/背包中`);
-    return { ok: true, targetPath: res.targetPath, movedQty: moveQty, message: msg };
+    const commitDeduct = () => {
+        const curIdx = (sysState.inventory || []).findIndex((it) => it.id === itemId);
+        if (curIdx === -1) return;
+        const curItem = sysState.inventory[curIdx];
+        curItem.count = (Number(curItem.count) || 1) - moveQty;
+        if (curItem.count <= 0) {
+            sysState.inventory.splice(curIdx, 1);
+        }
+        addLog(sysState, 'item', msg);
+        pushPendingAction(sysState, `宿主将系统造物【${item.name}】×${moveQty} 转移到了随身终端装备/背包中`);
+    };
+
+    if (!deferDeduct) {
+        commitDeduct();
+    }
+    return { ok: true, targetPath: res.targetPath, movedQty: moveQty, message: msg, commitDeduct };
 }
 
-export function transferAllBagItemsToMvu(statData, sysState) {
+export function transferAllBagItemsToMvu(statData, sysState, { deferDeduct = false } = {}) {
     if (!isJmzqStatData(statData)) return { ok: false, reason: '当前对话未检测到《缄默之秋3.5》MVU 数据' };
     const list = [...(sysState.inventory || [])];
     if (list.length === 0) return { ok: false, reason: '系统背包当前为空' };
 
-    let movedCount = 0;
+    const deductors = [];
     for (const item of list) {
         if (item.category === '制造图纸' || ['主动技能', '被动技能', '异能血统'].includes(item.category)) continue;
-        const r = transferItemToMvu(statData, sysState, item.id, { target: 'bag' });
-        if (r.ok) movedCount += 1;
+        const r = transferItemToMvu(statData, sysState, item.id, { target: 'bag', deferDeduct: true });
+        if (r.ok && r.commitDeduct) deductors.push(r.commitDeduct);
     }
-    if (movedCount === 0) {
+    if (deductors.length === 0) {
         return { ok: false, reason: '没有可直接移入终端背包的物资或装备（图纸/技能书请先研读学习）' };
     }
-    return { ok: true, movedCount, message: `已将 ${movedCount} 项系统背包物品一键转移至末世生存终端背包！` };
+    const commitDeduct = () => {
+        for (const fn of deductors) fn();
+    };
+    if (!deferDeduct) {
+        commitDeduct();
+    }
+    return {
+        ok: true,
+        movedCount: deductors.length,
+        message: `已将 ${deductors.length} 项系统背包物品一键转移至末世生存终端背包！`,
+        commitDeduct,
+    };
 }
 
 // ==================== 扩展异能：质形重构（分解异能）联动 ====================

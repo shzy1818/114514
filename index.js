@@ -1493,11 +1493,17 @@ async function handleModalClick(e) {
             }
             const res = transferItemToMvu(rec.bundle.stat_data, state, target.dataset.id, {
                 target: action === 'mvu-transfer-equip' ? 'equip' : 'bag',
+                deferDeduct: true,
             });
             if (res.ok) {
-                await commitMvuRecord(rec, ctx);
-                showToast(res.message, '【物品已转移至终端】');
-                needSave = true;
+                const committed = await commitMvuRecord(rec, ctx);
+                if (committed) {
+                    res.commitDeduct?.();
+                    showToast(res.message, '【物品已转移至终端】');
+                    needSave = true;
+                } else {
+                    showToast('写入终端 MVU 失败，已保护物品保留在系统背包中！', '【转移失败】');
+                }
             } else {
                 showToast(res.reason, '【转移提示】');
             }
@@ -1510,11 +1516,16 @@ async function handleModalClick(e) {
                 showToast('未检测到《缄默之秋3.5》MVU 数据。', '【MVU 提示】');
                 return;
             }
-            const res = transferAllBagItemsToMvu(rec.bundle.stat_data, state);
+            const res = transferAllBagItemsToMvu(rec.bundle.stat_data, state, { deferDeduct: true });
             if (res.ok) {
-                await commitMvuRecord(rec, ctx);
-                showToast(res.message, '【批量转移完成】');
-                needSave = true;
+                const committed = await commitMvuRecord(rec, ctx);
+                if (committed) {
+                    res.commitDeduct?.();
+                    showToast(res.message, '【批量转移完成】');
+                    needSave = true;
+                } else {
+                    showToast('写入终端 MVU 失败，已保护物品保留在系统背包中！', '【批量转移失败】');
+                }
             } else {
                 showToast(res.reason, '【转移提示】');
             }
