@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>万界至高系统 - 酒馆插件交互沙盒预览</title>
+    <link rel="stylesheet" href="./style.css" />
+    <style>
+        body {
+            margin: 0;
+            min-height: 100vh;
+            background: radial-gradient(circle at 20% 20%, #0f172a, #020617);
+            color: #e2e8f0;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+            padding: 24px;
+            box-sizing: border-box;
+        }
+        .sandbox-wrap {
+            max-width: 920px;
+            margin: 0 auto;
+            display: flex;
+            flex-direction: column;
+            gap: 16px;
+        }
+        .sandbox-card {
+            background: rgba(15, 23, 42, 0.88);
+            border: 1px solid rgba(56, 189, 248, 0.35);
+            border-radius: 12px;
+            padding: 18px;
+        }
+        .sandbox-btns {
+            display: flex;
+            gap: 8px;
+            flex-wrap: wrap;
+            margin-top: 10px;
+        }
+        pre.prompt-preview {
+            background: rgba(2, 6, 23, 0.9);
+            border: 1px solid rgba(148, 163, 184, 0.25);
+            border-radius: 8px;
+            padding: 12px;
+            font-size: 12px;
+            line-height: 1.55;
+            white-space: pre-wrap;
+            color: #bae6fd;
+            max-height: 240px;
+            overflow-y: auto;
+        }
+    </style>
+</head>
+<body>
+    <div class="sandbox-wrap">
+        <div class="sandbox-card">
+            <h2 style="margin:0 0 8px 0;color:#fbbf24;">万界至高系统 · 独立沙盒模拟器</h2>
+            <p class="wns-muted" style="margin:0;">
+                本页面模拟 SillyTavern 运行环境，点击右下角「系统面板」悬浮球或下方按钮即可完整体验加点、升级、商城、十连抽、任务成就与 AI 标签结算。<br/>
+                （提示：若直接双击 file:// 打开受浏览器 ES Module 安全策略限制，请在本目录运行 <code>python -m http.server 8080</code> 后访问 <code>http://localhost:8080/preview.html</code>）
+            </p>
+            <div class="sandbox-btns">
+                <button class="wns-btn gold" id="sim-open">打开系统面板 (/sys)</button>
+                <button class="wns-btn emerald" id="sim-kill">模拟 AI 回复：击杀精英丧尸 (+150经验 +120通用点)</button>
+                <button class="wns-btn" id="sim-quest">模拟 AI 回复：发布主线任务</button>
+                <button class="wns-btn" id="sim-quest-done">模拟 AI 回复：完成主线任务</button>
+                <button class="wns-btn" id="sim-ach">模拟 AI 回复：解锁隐藏成就</button>
+                <button class="wns-btn" id="sim-skill">模拟 AI 回复：剧情领悟【拔刀斩】</button>
+            </div>
+        </div>
+
+        <div class="sandbox-card">
+            <div class="wns-card-header" style="margin-bottom:8px;">
+                <span class="wns-card-title">实时注入给酒馆 AI 的 Prompt 预览</span>
+                <button class="wns-btn" id="sim-refresh-prompt">刷新预览</button>
+            </div>
+            <pre class="prompt-preview" id="prompt-preview-box">加载中...</pre>
+        </div>
+    </div>
+
+    <script>
+        // 构造模拟的 SillyTavern 全局上下文
+        const listeners = {};
+        const mockContext = {
+            name1: '林夜',
+            chat: [],
+            chatMetadata: {},
+            extensionSettings: {
+                connectionManager: {
+                    profiles: [
+                        { id: 'mock_deepseek', name: 'DeepSeek-V3 (模拟预设)' },
+                        { id: 'mock_gemini', name: 'Gemini-2.0-Flash (模拟预设)' },
+                    ],
+                },
+            },
+            extension_prompt_types: { NONE: -1, IN_PROMPT: 0, IN_CHAT: 1, BEFORE_PROMPT: 2 },
+            extension_prompt_roles: { SYSTEM: 0, USER: 1, ASSISTANT: 2 },
+            saveMetadata: async () => {},
+            saveSettingsDebounced: () => {},
+            setExtensionPrompt: (_key, text) => {
+                const box = document.getElementById('prompt-preview-box');
+                if (box) box.textContent = text || '(空)';
+            },
+            generateRaw: async ({ systemPrompt, prompt }) => {
+                if (systemPrompt.includes('轮回检索终端')) {
+                    return JSON.stringify([
+                        { name: '二手神经反射加速器(残缺)', category: '义体改造', rarity: '精良', price: 140, desc: '淘汰的军用神经义体，略微提升反应速度。', attrBonuses: { agi: 2, per: 1 } },
+                        { name: '斯安威斯坦 MK.4 制造图纸', category: '制造图纸', rarity: '史诗', price: 380, desc: '顶级时间加速义体的核心制造蓝图。', targetName: '斯安威斯坦 MK.4', targetCategory: '义体改造', craftCost: 340, attrBonuses: { agi: 6, per: 4 } },
+                        { name: '蜂窝消音光学瞄具', category: '装备配件', rarity: '精良', price: 90, desc: '大幅提升远程武器命中与隐蔽性。', attrBonuses: { per: 2 } },
+                        { name: '荒野狼蛛武装浮空摩托', category: '载具机甲', rarity: '稀有', price: 420, desc: '全地形高速突击载具，搭载双联脉冲机炮。', attrBonuses: { agi: 4, vit: 2 } },
+                    ]);
+                }
+                if (systemPrompt.includes('诸天轮盘锻造中枢')) {
+                    const m = prompt.match(/\[.*\]/s);
+                    const slots = m ? JSON.parse(m[0]) : [{ slot: 1, rarity: '稀有', category: '义体改造' }];
+                    return JSON.stringify(slots.map((s) => ({
+                        slot: s.slot,
+                        name: `沙盒锻造·${s.category}(${s.rarity})`,
+                        category: s.category,
+                        rarity: s.rarity,
+                        desc: '由本地模拟副API实时锻造的测试造物。',
+                        attrBonuses: { str: 2, agi: 1 },
+                    })));
+                }
+                return '【万界至高系统·副API连接正常（沙盒模拟）】';
+            },
+            eventTypes: {
+                CHAT_CHANGED: 'CHAT_CHANGED',
+                GENERATION_STARTED: 'GENERATION_STARTED',
+                MESSAGE_RECEIVED: 'MESSAGE_RECEIVED',
+                MESSAGE_SWIPED: 'MESSAGE_SWIPED',
+                MESSAGE_DELETED: 'MESSAGE_DELETED',
+            },
+            eventSource: {
+                on: (evt, fn) => {
+                    listeners[evt] = listeners[evt] || [];
+                    listeners[evt].push(fn);
+                },
+                emit: async (evt, payload) => {
+                    for (const fn of listeners[evt] || []) {
+                        await fn(payload);
+                    }
+                },
+            },
+        };
+        globalThis.SillyTavern = { getContext: () => mockContext };
+    </script>
+    <script type="module" src="./index.js"></script>
+    <script type="module">
+        const ctx = globalThis.SillyTavern.getContext();
+        async function pushMockAiReply(mesText) {
+            const idx = ctx.chat.length;
+            ctx.chat.push({ is_user: false, mes: mesText });
+            await ctx.eventSource.emit(ctx.eventTypes.MESSAGE_RECEIVED, idx);
+        }
+
+        document.getElementById('sim-open').addEventListener('click', () => {
+            document.getElementById('st-wn-sys-fab')?.click();
+        });
+        document.getElementById('sim-kill').addEventListener('click', () => {
+            pushMockAiReply('刀光一闪，变异精英丧尸轰然倒地！\n[SYS:KILL|目标=变异精英丧尸|数量=1|经验=150|通用点=120]');
+        });
+        document.getElementById('sim-quest').addEventListener('click', () => {
+            pushMockAiReply('【叮！】紧急任务触发！\n[SYS:QUEST_NEW|名称=突出重围|类型=主线|描述=在十分钟内杀出废弃医院|经验=300|通用点=250|属性点=1|物品=破境经验晶核x1]');
+        });
+        document.getElementById('sim-quest-done').addEventListener('click', () => {
+            pushMockAiReply('你成功冲出封锁线！\n[SYS:QUEST_DONE|名称=突出重围]');
+        });
+        document.getElementById('sim-ach').addEventListener('click', () => {
+            pushMockAiReply('【叮！】\n[SYS:ACH_UNLOCK|名称=绝境逆袭|描述=以凡人之躯正面击溃精英级变异体|经验=200|通用点=200|属性点=1|称号=破局者]');
+        });
+        document.getElementById('sim-skill').addEventListener('click', () => {
+            pushMockAiReply('生死一瞬，你握刀的右手忽然悟出至简一斩！\n[SYS:SKILL_GAIN|名称=拔刀斩|类别=主动|品质=稀有|描述=蓄势瞬发的高速居合斩击，附带破甲效果]');
+        });
+        document.getElementById('sim-refresh-prompt').addEventListener('click', async () => {
+            await ctx.eventSource.emit(ctx.eventTypes.GENERATION_STARTED);
+        });
+    </script>
+</body>
+</html>

@@ -1,0 +1,787 @@
+import { ITEM_CATEGORIES, buildSystemPromptText, parseSystemTags } from './core.js';
+
+export const DEFAULT_SUB_API_SETTINGS = {
+    enabled: false,
+    provider: 'openai',        // 'openai' | 'gemini' | 'anthropic' | 'st_profile' | 'st_main'
+    apiUrl: 'https://api.openai.com/v1',
+    apiKey: '',
+    model: 'gpt-4o-mini',
+    stProfileId: '',
+    temperature: 0.4,
+    maxTokens: 1024,
+    contextTurns: 4,
+    autoJudgeMode: 'manual', // 按需触发：仅用于生成任务、专属成就、商城、抽奖与技能推演
+    allowPlotAutoTrigger: true,
+    extraPrompt: '',
+    cachedModels: [],
+};
+
+export const SUB_API_PROVIDERS = [
+    { id: 'openai', label: 'OpenAI 兼容接口 (独立 URL + Key)' },
+    { id: 'gemini', label: 'Google Gemini 原生接口' },
+    { id: 'anthropic', label: 'Anthropic Claude 原生接口' },
+    { id: 'st_profile', label: '酒馆连接预设 (Connection Profile)' },
+    { id: 'st_main', label: '复用酒馆当前主 API (generateRaw)' },
+];
+
+export const AUTO_JUDGE_MODES = [
+    { id: 'fallback', label: '智能补位（主模型漏标时由副API自动补全结算）' },
+    { id: 'exclusive', label: '完全接管（主模型专注剧情，全部结算交由副API后台判定）' },
+    { id: 'manual', label: '仅手动触发（仅通过面板按钮调用副API）' },
+];
+
+export const OPENAI_PRESET_ENDPOINTS = [
+    { label: 'OpenAI 官方', url: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+    { label: 'DeepSeek', url: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
+    { label: '硅基流动', url: 'https://api.siliconflow.cn/v1', model: 'Qwen/Qwen2.5-72B-Instruct' },
+    { label: 'OpenRouter', url: 'https://openrouter.ai/api/v1', model: 'google/gemini-2.0-flash-001' },
+    { label: 'Gemini 兼容', url: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-2.0-flash' },
+    { label: '本地 Ollama', url: 'http://127.0.0.1:11434/v1', model: 'qwen2.5:7b' },
+];
+
+export function ensureSubApiSettings(raw) {
+    if (!raw || typeof raw !== 'object') {
+        return { ...DEFAULT_SUB_API_SETTINGS, cachedModels: [] };
+    }
+    // 原地补全缺失或非法字段，保持对象引用不变，避免异步回调写入被覆盖的旧引用
+    for (const [k, defVal] of Object.entries(DEFAULT_SUB_API_SETTINGS)) {
+        if (raw[k] === undefined) {
+            raw[k] = Array.isArray(defVal) ? [...defVal] : defVal;
+        }
+    }
+    raw.temperature = Number.isFinite(Number(raw.temperature)) ? Number(raw.temperature) : DEFAULT_SUB_API_SETTINGS.temperature;
+    raw.maxTokens = Math.max(128, Number(raw.maxTokens) || DEFAULT_SUB_API_SETTINGS.maxTokens);
+    raw.contextTurns = Math.max(1, Math.min(20, Number(raw.contextTurns) || DEFAULT_SUB_API_SETTINGS.contextTurns));
+    if (!Array.isArray(raw.cachedModels)) raw.cachedModels = [];
+    return raw;
+}
+
+// ==================== URL 智能清洗 ====================
+
+export function normalizeOpenAiBaseUrl(rawUrl) {
+    let url = String(rawUrl || '').trim();
+    if (!url) return 'https://api.openai.com/v1';
+    url = url.replace(/\/+$/, '');
+    url = url.replace(/\/chat\/completions$/i, '');
+    url = url.replace(/\/models$/i, '');
+    url = url.replace(/\/+$/, '');
+
+    try {
+        const parsed = new URL(url);
+        if (!parsed.pathname || parsed.pathname === '/') {
+            return `${parsed.origin}/v1`;
+        }
+        return url;
+    } catch {
+        return url;
+    }
+}
+
+export function normalizeGeminiBaseUrl(rawUrl) {
+    let url = String(rawUrl || '').trim();
+    if (!url) return 'https://generativelanguage.googleapis.com/v1beta';
+    url = url.replace(/\/+$/, '');
+    if (url.endsWith('/openai')) {
+        url = url.slice(0, -'/openai'.length);
+    }
+    try {
+        const parsed = new URL(url);
+        if (!parsed.pathname || parsed.pathname === '/') {
+            return `${parsed.origin}/v1beta`;
+        }
+        return url;
+    } catch {
+        return url;
+    }
+}
+
+export function normalizeAnthropicBaseUrl(rawUrl) {
+    let url = String(rawUrl || '').trim();
+    if (!url) return 'https://api.anthropic.com/v1';
+    url = url.replace(/\/+$/, '');
+    url = url.replace(/\/messages$/i, '');
+    url = url.replace(/\/+$/, '');
+    try {
+        const parsed = new URL(url);
+        if (!parsed.pathname || parsed.pathname === '/') {
+            return `${parsed.origin}/v1`;
+        }
+        return url;
+    } catch {
+        return url;
+    }
+}
+
+export function buildOpenAiUrlCandidates(rawUrl) {
+    const primary = normalizeOpenAiBaseUrl(rawUrl);
+    const trimmed = String(rawUrl || '').trim().replace(/\/+$/, '').replace(/\/chat\/completions$/i, '').replace(/\/models$/i, '').replace(/\/+$/, '');
+    const list = [primary];
+    if (primary.endsWith('/v1')) {
+        list.push(primary.slice(0, -3));
+    } else if (primary) {
+        list.push(`${primary}/v1`);
+    }
+    if (trimmed && !list.includes(trimmed)) {
+        list.push(trimmed);
+    }
+    return Array.from(new Set(list.filter(Boolean)));
+}
+
+export function extractModelList(payload) {
+    const rawList = Array.isArray(payload?.data)
+        ? payload.data
+        : Array.isArray(payload?.models)
+            ? payload.models
+            : Array.isArray(payload)
+                ? payload
+                : [];
+    const set = new Set();
+    for (const item of rawList) {
+        const id = typeof item === 'string'
+            ? item
+            : (item?.id || item?.name || item?.model || '');
+        const clean = String(id).trim().replace(/^models\//, '');
+        if (clean) set.add(clean);
+    }
+    return Array.from(set).sort();
+}
+
+// ==================== 模型列表拉取 ====================
+
+export async function fetchSubApiModels(config, { fetchImpl = globalThis.fetch, stRequestHeaders = null } = {}) {
+    const cfg = ensureSubApiSettings(config);
+    if (typeof fetchImpl !== 'function') {
+        return { ok: false, models: [], error: '当前环境不支持 fetch 请求' };
+    }
+
+    try {
+        if (cfg.provider === 'openai') {
+            const candidates = buildOpenAiUrlCandidates(cfg.apiUrl);
+            const errors = [];
+
+            // 1) 若在 SillyTavern 内，优先通过酒馆后端代理绕过浏览器 CORS 限制
+            if (typeof stRequestHeaders === 'function') {
+                for (const base of candidates) {
+                    try {
+                        const proxyRes = await fetchImpl('/api/backends/chat-completions/status', {
+                            method: 'POST',
+                            headers: stRequestHeaders(),
+                            body: JSON.stringify({
+                                chat_completion_source: 'custom',
+                                custom_url: base,
+                                custom_include_headers: cfg.apiKey ? `Authorization: Bearer ${cfg.apiKey}` : '',
+                            }),
+                        });
+                        if (proxyRes.ok) {
+                            const data = await proxyRes.json();
+                            const list = extractModelList(data);
+                            if (list.length > 0) return { ok: true, models: list };
+                            errors.push(`后端代理(${base}): 返回成功但模型列表为空`);
+                        } else {
+                            errors.push(`后端代理(${base}): HTTP ${proxyRes.status}`);
+                        }
+                    } catch (e) {
+                        errors.push(`后端代理(${base}): ${e?.message || String(e)}`);
+                    }
+                }
+            }
+
+            // 2) 直接请求 /models（兼容纯浏览器或沙盒）
+            const headers = {};
+            if (cfg.apiKey) headers.Authorization = `Bearer ${cfg.apiKey}`;
+            for (const base of candidates) {
+                try {
+                    const res = await fetchImpl(`${base}/models`, { method: 'GET', headers });
+                    if (res.ok) {
+                        const data = await res.json();
+                        const list = extractModelList(data);
+                        if (list.length > 0) return { ok: true, models: list };
+                        errors.push(`直连(${base}/models): 返回成功但模型列表为空`);
+                    } else {
+                        const errText = await res.text().catch(() => '');
+                        errors.push(`HTTP ${res.status}: ${errText.slice(0, 120)}`);
+                    }
+                } catch (e) {
+                    errors.push(`直连(${base}/models): ${e?.message || String(e)}`);
+                }
+            }
+            return { ok: false, models: [], error: errors[0] || '未能拉取到可用模型' };
+        }
+
+        if (cfg.provider === 'gemini') {
+            const base = normalizeGeminiBaseUrl(cfg.apiUrl);
+            const url = `${base}/models${cfg.apiKey ? `?key=${encodeURIComponent(cfg.apiKey)}` : ''}`;
+            const res = await fetchImpl(url, { method: 'GET' });
+            if (!res.ok) {
+                const errText = await res.text().catch(() => '');
+                return { ok: false, models: [], error: `HTTP ${res.status}: ${errText.slice(0, 160)}` };
+            }
+            const data = await res.json();
+            const list = extractModelList(data);
+            return list.length > 0
+                ? { ok: true, models: list }
+                : { ok: false, models: [], error: 'Gemini 返回成功但模型列表为空' };
+        }
+
+        if (cfg.provider === 'anthropic') {
+            const base = normalizeAnthropicBaseUrl(cfg.apiUrl);
+            const headers = {
+                'anthropic-version': '2023-06-01',
+                'anthropic-dangerous-direct-browser-access': 'true',
+            };
+            if (cfg.apiKey) headers['x-api-key'] = cfg.apiKey;
+            const res = await fetchImpl(`${base}/models`, { method: 'GET', headers }).catch(() => null);
+            if (res?.ok) {
+                const data = await res.json();
+                const list = extractModelList(data);
+                if (list.length > 0) return { ok: true, models: list };
+            }
+            return {
+                ok: true,
+                models: [
+                    'claude-sonnet-4-20250514',
+                    'claude-3-7-sonnet-latest',
+                    'claude-3-5-haiku-latest',
+                ],
+            };
+        }
+
+        return { ok: false, models: [], error: '当前渠道无需在线拉取模型列表' };
+    } catch (err) {
+        return { ok: false, models: [], error: err?.message || String(err) };
+    }
+}
+
+// ==================== 统一调用入口 ====================
+
+function extractOpenAiText(data) {
+    const content = data?.choices?.[0]?.message?.content;
+    if (typeof content === 'string') return content;
+    if (Array.isArray(content)) {
+        return content.map((c) => (typeof c === 'string' ? c : c?.text || '')).join('');
+    }
+    if (typeof data?.choices?.[0]?.text === 'string') return data.choices[0].text;
+    return '';
+}
+
+function extractAnthropicText(data) {
+    if (Array.isArray(data?.content)) {
+        return data.content.map((b) => (b?.type === 'text' ? b.text : '')).join('');
+    }
+    return typeof data?.completion === 'string' ? data.completion : '';
+}
+
+function extractGeminiText(data) {
+    const parts = data?.candidates?.[0]?.content?.parts;
+    if (Array.isArray(parts)) {
+        return parts.map((p) => p?.text || '').join('');
+    }
+    return '';
+}
+
+export async function callSubApi(config, messages, { stContext = null, stRequestHeaders = null, fetchImpl = globalThis.fetch, timeoutMs = 45000 } = {}) {
+    const cfg = ensureSubApiSettings(config);
+    const started = Date.now();
+    const msgList = Array.isArray(messages) ? messages : [];
+
+    try {
+        if (cfg.provider === 'st_profile') {
+            const svc = stContext?.ConnectionManagerRequestService;
+            if (!svc?.sendRequest) {
+                return { ok: false, text: '', latencyMs: Date.now() - started, error: '当前酒馆未提供 ConnectionManagerRequestService' };
+            }
+            if (!cfg.stProfileId) {
+                return { ok: false, text: '', latencyMs: Date.now() - started, error: '请先选择一个酒馆连接预设 (Connection Profile)' };
+            }
+            const res = await svc.sendRequest(cfg.stProfileId, {
+                messages: msgList,
+                max_tokens: cfg.maxTokens,
+                temperature: cfg.temperature,
+            });
+            const text = typeof res === 'string'
+                ? res
+                : res?.content || extractOpenAiText(res) || extractAnthropicText(res) || '';
+            return { ok: Boolean(text), text: String(text || '').trim(), latencyMs: Date.now() - started, error: text ? '' : '连接预设返回空内容' };
+        }
+
+        if (cfg.provider === 'st_main') {
+            const genRaw = stContext?.generateRaw;
+            if (typeof genRaw !== 'function') {
+                return { ok: false, text: '', latencyMs: Date.now() - started, error: '当前酒馆上下文未暴露 generateRaw 方法' };
+            }
+            const sysMsg = msgList.filter((m) => m.role === 'system').map((m) => m.content).join('\n\n');
+            const userPrompt = msgList.filter((m) => m.role !== 'system').map((m) => m.content).join('\n\n');
+            const text = await genRaw({ systemPrompt: sysMsg, prompt: userPrompt });
+            return { ok: Boolean(text), text: String(text || '').trim(), latencyMs: Date.now() - started, error: text ? '' : 'generateRaw 返回空内容' };
+        }
+
+        if (typeof fetchImpl !== 'function') {
+            return { ok: false, text: '', latencyMs: Date.now() - started, error: '当前环境不支持 fetch 请求' };
+        }
+
+        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+
+        try {
+            if (cfg.provider === 'openai') {
+                const base = normalizeOpenAiBaseUrl(cfg.apiUrl);
+                if (typeof stRequestHeaders === 'function') {
+                    try {
+                        const proxyRes = await fetchImpl('/api/backends/chat-completions/generate', {
+                            method: 'POST',
+                            headers: stRequestHeaders(),
+                            signal: controller?.signal,
+                            body: JSON.stringify({
+                                chat_completion_source: 'custom',
+                                custom_url: base,
+                                custom_include_headers: cfg.apiKey ? `Authorization: Bearer ${cfg.apiKey}` : '',
+                                model: cfg.model || 'gpt-4o-mini',
+                                messages: msgList,
+                                temperature: cfg.temperature,
+                                max_tokens: cfg.maxTokens,
+                                stream: false,
+                            }),
+                        });
+                        if (proxyRes.ok) {
+                            const data = await proxyRes.json();
+                            const text = (extractOpenAiText(data) || data?.content || '').trim();
+                            if (text) return { ok: true, text, latencyMs: Date.now() - started, error: '' };
+                        }
+                    } catch {
+                        // 后端代理失败时继续尝试浏览器直连
+                    }
+                }
+
+                const headers = { 'Content-Type': 'application/json' };
+                if (cfg.apiKey) headers.Authorization = `Bearer ${cfg.apiKey}`;
+                const res = await fetchImpl(`${base}/chat/completions`, {
+                    method: 'POST',
+                    headers,
+                    signal: controller?.signal,
+                    body: JSON.stringify({
+                        model: cfg.model || 'gpt-4o-mini',
+                        messages: msgList,
+                        temperature: cfg.temperature,
+                        max_tokens: cfg.maxTokens,
+                        stream: false,
+                    }),
+                });
+                if (!res.ok) {
+                    const errText = await res.text().catch(() => '');
+                    return { ok: false, text: '', latencyMs: Date.now() - started, error: `HTTP ${res.status}: ${errText.slice(0, 220)}` };
+                }
+                const data = await res.json();
+                const text = extractOpenAiText(data).trim();
+                return { ok: Boolean(text), text, latencyMs: Date.now() - started, error: text ? '' : '模型返回内容为空' };
+            }
+
+            if (cfg.provider === 'gemini') {
+                const base = normalizeGeminiBaseUrl(cfg.apiUrl);
+                const modelId = (cfg.model || 'gemini-2.0-flash').replace(/^models\//, '');
+                const url = `${base}/models/${encodeURIComponent(modelId)}:generateContent${cfg.apiKey ? `?key=${encodeURIComponent(cfg.apiKey)}` : ''}`;
+                const sysText = msgList.filter((m) => m.role === 'system').map((m) => m.content).join('\n\n');
+                const userText = msgList.filter((m) => m.role !== 'system').map((m) => m.content).join('\n\n');
+                const body = {
+                    contents: [{ role: 'user', parts: [{ text: userText }] }],
+                    generationConfig: {
+                        temperature: cfg.temperature,
+                        maxOutputTokens: cfg.maxTokens,
+                    },
+                };
+                if (sysText) {
+                    body.systemInstruction = { parts: [{ text: sysText }] };
+                }
+                const res = await fetchImpl(url, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    signal: controller?.signal,
+                    body: JSON.stringify(body),
+                });
+                if (!res.ok) {
+                    const errText = await res.text().catch(() => '');
+                    return { ok: false, text: '', latencyMs: Date.now() - started, error: `HTTP ${res.status}: ${errText.slice(0, 220)}` };
+                }
+                const data = await res.json();
+                const text = extractGeminiText(data).trim();
+                return { ok: Boolean(text), text, latencyMs: Date.now() - started, error: text ? '' : 'Gemini 返回内容为空' };
+            }
+
+            if (cfg.provider === 'anthropic') {
+                const base = normalizeAnthropicBaseUrl(cfg.apiUrl);
+                const sysText = msgList.filter((m) => m.role === 'system').map((m) => m.content).join('\n\n');
+                const userMessages = msgList
+                    .filter((m) => m.role !== 'system')
+                    .map((m) => ({ role: m.role === 'assistant' ? 'assistant' : 'user', content: m.content }));
+                const headers = {
+                    'Content-Type': 'application/json',
+                    'anthropic-version': '2023-06-01',
+                    'anthropic-dangerous-direct-browser-access': 'true',
+                };
+                if (cfg.apiKey) headers['x-api-key'] = cfg.apiKey;
+                const res = await fetchImpl(`${base}/messages`, {
+                    method: 'POST',
+                    headers,
+                    signal: controller?.signal,
+                    body: JSON.stringify({
+                        model: cfg.model || 'claude-3-5-haiku-latest',
+                        system: sysText || undefined,
+                        messages: userMessages,
+                        max_tokens: cfg.maxTokens,
+                        temperature: cfg.temperature,
+                    }),
+                });
+                if (!res.ok) {
+                    const errText = await res.text().catch(() => '');
+                    return { ok: false, text: '', latencyMs: Date.now() - started, error: `HTTP ${res.status}: ${errText.slice(0, 220)}` };
+                }
+                const data = await res.json();
+                const text = extractAnthropicText(data).trim();
+                return { ok: Boolean(text), text, latencyMs: Date.now() - started, error: text ? '' : 'Anthropic 返回内容为空' };
+            }
+
+            return { ok: false, text: '', latencyMs: Date.now() - started, error: `未知接口类型: ${cfg.provider}` };
+        } finally {
+            if (timer) clearTimeout(timer);
+        }
+    } catch (err) {
+        const isAbort = err?.name === 'AbortError';
+        return {
+            ok: false,
+            text: '',
+            latencyMs: Date.now() - started,
+            error: isAbort ? '请求超时（超过 45 秒未响应）' : (err?.message || String(err)),
+        };
+    }
+}
+
+export async function testSubApiConnection(config, opts = {}) {
+    const messages = [
+        { role: 'system', content: '你是万界至高系统的后台判定副脑。请简短响应连通性测试。' },
+        { role: 'user', content: '请仅回复：【万界至高系统·副API连接正常】' },
+    ];
+    return callSubApi(config, messages, opts);
+}
+
+// ==================== 副 API 系统主脑 Prompt 构造器 ====================
+
+function formatRecentContext(recentMessages, contextTurns = 4) {
+    const list = Array.isArray(recentMessages) ? recentMessages.slice(-Math.max(1, contextTurns)) : [];
+    if (list.length === 0) return '（暂无前文对话）';
+    return list
+        .map((m, idx) => {
+            const role = m.is_user ? '【玩家/宿主】' : '【剧情叙事】';
+            const clean = String(m.mes || '').replace(/\[SYS:[^\]]+\]/gi, '').trim();
+            return `${idx + 1}. ${role} ${clean.slice(0, 1200)}`;
+        })
+        .join('\n\n');
+}
+
+const SYS_TAG_SPEC = `可用系统标签（每条独立一行，禁止改写标签名，数值必须为纯数字）：
+- [SYS:KILL|目标=敌人名称|数量=1|经验=数字|通用点=数字]
+- [SYS:QUEST_NEW|名称=任务名|类型=主线/支线/紧急|描述=简明目标|经验=数字|通用点=数字|属性点=0|物品=物品名x数量]
+- [SYS:QUEST_DONE|名称=与进行中任务完全一致的任务名]
+- [SYS:QUEST_FAIL|名称=任务名]
+- [SYS:ACH_NEW|名称=成就名|条件=达成条件|经验=数字|通用点=数字|属性点=0|称号=可选称号]
+- [SYS:ACH_UNLOCK|名称=成就名|描述=壮举描述|经验=数字|通用点=数字|属性点=0|称号=可选称号]
+- [SYS:SKILL_GAIN|名称=技能名|类别=主动/被动/异能|品质=普通/精良/稀有/史诗/传说/神话|描述=效果说明]
+- [SYS:ITEM_GAIN|名称=物品名|数量=1|类型=消耗品/装备/特殊道具|品质=精良|描述=物品说明]
+- [SYS:SHOP_ADD|名称=商品名|价格=数字|分类=${ITEM_CATEGORIES.join('/')}|品质=稀有|限购=1|描述=商品效果]`;
+
+export function formatMvuDigestBlock(mvuDigest) {
+    if (!mvuDigest || typeof mvuDigest !== 'object') return '';
+    const sp = mvuDigest.special || {};
+    const c = mvuDigest.core || {};
+    const l = mvuDigest.load || {};
+    const skText = Array.isArray(mvuDigest.skills) && mvuDigest.skills.length > 0
+        ? mvuDigest.skills.map((s) => `${s.name}(Lv.${s.level}/${s.type})`).join('、')
+        : '无';
+    const trText = Array.isArray(mvuDigest.customTraits) && mvuDigest.customTraits.length > 0
+        ? mvuDigest.customTraits.map((t) => `${t.key}[${t.tier}阶/${t.attrMod || '无修正'}]`).join('、')
+        : '无';
+    const mr = mvuDigest.matterReconstruct;
+    const mrText = mr?.enabled
+        ? `已觉醒(${mr.tier}阶) | 亚空间材料总重${mr.totalKg}kg(${mr.materials.map((m) => `${m.name}${m.kg}kg`).join('、') || '空'}) | 图谱(${mr.blueprints.map((b) => b.name).join('、') || '无'})`
+        : '未启用';
+    return [
+        '[《缄默之秋3.5》当前角色卡 MVU 实时状态]',
+        `世界阶段: ${mvuDigest.worldPhase} | 时间: ${mvuDigest.time} | 地点: ${mvuDigest.location}`,
+        `威胁/噪音: ${mvuDigest.threat} / ${mvuDigest.noise} | 负重: ${l.weight}/${l.maxWeight}kg(${l.tier})`,
+        `SPECIAL(-10~10): S:${sp.S} P:${sp.P} E:${sp.E} C:${sp.C} I:${sp.I} A:${sp.A} L:${sp.L}`,
+        `生存核心: 生命${c.hp}/${c.hpMax} 体力${c.stamina}/${c.staminaMax} 精神${c.sanity}/${c.sanityMax} 饱食${c.hunger} 饱水${c.thirst} COVID-30感染${c.infection}% 卫生${c.hygiene}`,
+        `当前主/副手武装: ${mvuDigest.mainHand || '空手'} / ${mvuDigest.offHand || '无'} | 载具: ${mvuDigest.vehicles?.length ? mvuDigest.vehicles.join('、') : '无'}`,
+        `卡内已有技能: ${skText}`,
+        `卡内自定义异能/特质: ${trText}`,
+        `扩展异能·质形重构: ${mrText}`,
+    ].join('\n');
+}
+
+export function buildTurnJudgeMessages(state, recentMessages, extraPrompt = '', mvuDigest = null) {
+    const list = Array.isArray(recentMessages) ? recentMessages : [];
+    const latest = list[list.length - 1];
+    const prior = list.slice(0, -1);
+
+    const sysPrompt = [
+        '你是「万界至高系统」的独立后台数值判定引擎，负责分析最新一回合剧情并输出精确的系统结算标签。',
+        '【判定铁律】：',
+        '1. 只能根据「最新一回合剧情」中**已经明确发生**的结果进行结算；前情背景仅作因果参考，绝不能重复结算旧回合的击杀或任务！',
+        mvuDigest
+            ? '2. 《缄默之秋3.5》COVID-30 末日击杀经验参考（若正文中包含 <action_info> 战斗演算面板，请优先以面板确认的击杀为准）：普通狂病者/鼠鸦集群(35~70)、追猎恶犬/武装暴徒(90~180)、夜魔/绞索/胆汁怪/破城者/巨擘等变体精英(280~600)、尸潮领主/超事件灾厄(1000+)；通用点通常略低于或等于经验。'
+            : '2. 击杀经验参考：杂兵(25~60)、精英怪(80~180)、小头目(250~500)、区域BOSS(800~2000)；通用点通常略低于或等于经验。',
+        '3. 只有敌人彻底死亡或失去反抗能力才结算 KILL；如果只是日常对话、探索或战斗未分胜负，请只输出 [NONE]，不要强行发奖！',
+        '4. 输出结果中只包含 [SYS:...] 标签（可多条）或 [NONE]，不要写多余解释。',
+        SYS_TAG_SPEC,
+        extraPrompt ? `【用户补充世界观/数值要求】：${extraPrompt}` : '',
+    ].filter(Boolean).join('\n');
+
+    const userContent = [
+        buildSystemPromptText(state),
+        formatMvuDigestBlock(mvuDigest),
+        '',
+        '=== 前情背景（已结算过，仅供参考） ===',
+        formatRecentContext(prior, Math.max(1, prior.length)),
+        '',
+        '=== 需要你判定的【最新一回合剧情】 ===',
+        latest ? `${latest.is_user ? '【玩家/宿主】' : '【剧情叙事】'} ${String(latest.mes || '').replace(/\[SYS:[^\]]+\]/gi, '').trim()}` : '（无）',
+    ].filter(Boolean).join('\n');
+
+    return [
+        { role: 'system', content: sysPrompt },
+        { role: 'user', content: userContent },
+    ];
+}
+
+export function buildQuestGenMessages(state, recentMessages, userHint = '', extraPrompt = '', mvuDigest = null) {
+    const sysPrompt = [
+        '你是「万界至高系统」的任务发布中枢。请结合宿主当前实力与最新剧情处境，发布 1~2 个契合当前局势的新任务。',
+        '严格仅输出 [SYS:QUEST_NEW|...] 标签（每条独立一行），奖励需与当前宿主等级匹配。',
+        SYS_TAG_SPEC,
+        extraPrompt ? `【用户补充要求】：${extraPrompt}` : '',
+    ].filter(Boolean).join('\n');
+
+    const userContent = [
+        buildSystemPromptText(state),
+        formatMvuDigestBlock(mvuDigest),
+        '',
+        '=== 最近剧情 ===',
+        formatRecentContext(recentMessages, 4),
+        userHint ? `\n【宿主期望的任务方向】：${userHint}` : '',
+    ].filter(Boolean).join('\n');
+
+    return [
+        { role: 'system', content: sysPrompt },
+        { role: 'user', content: userContent },
+    ];
+}
+
+export function buildShopGenMessages(state, recentMessages, searchParams = {}, extraPrompt = '', mvuDigest = null) {
+    // 兼容旧的 string 传参
+    const params = typeof searchParams === 'string'
+        ? { query: searchParams, category: '', tierMode: 'gradient', count: 6 }
+        : {
+            query: String(searchParams?.query || '').trim(),
+            category: String(searchParams?.category || '').trim(),
+            tierMode: searchParams?.tierMode || 'gradient',
+            count: Math.max(2, Math.min(8, Number(searchParams?.count) || 6)),
+        };
+
+    const tierDescMap = {
+        gradient: '【智能梯度模式】：必须刻意拉开档次梯度！包含1~2件平民入门/残缺版/配套配件或制造图纸（普通~精良），2~3件主力实战版（稀有~史诗），1~2件顶级高阶/上位替代品（传说~神话）。严禁全部低价讨好宿主！',
+        low: '【实用入门模式】：以普通~精良品质为主，兼顾1件稀有级性价比物品，确保新手期买得起。',
+        mid: '【主力进阶模式】：以稀有~史诗品质为主，具备显著的战术与属性突破价值。',
+        high: '【顶级至宝模式】：以传说~神话品质为主，价格高昂但拥有改变战局的规则级力量。',
+    };
+
+    const sysPrompt = [
+        '你是「万界至高系统·轮回检索终端」的主神兑换数据库引擎。',
+        '请根据宿主的检索关键词、锁定分类、当前聊天世界观与宿主等级，实时生成一组严谨、极具轮回空间风味且数值平衡的兑换商品。',
+        `可选分类（必须严格从中选择）：${ITEM_CATEGORIES.join('、')}`,
+        tierDescMap[params.tierMode] || tierDescMap.gradient,
+        '【主神物价锚点（必须遵守）】：',
+        '- 普通(30~90点) | 精良(100~260点) | 稀有(280~700点) | 史诗(750~2000点) | 传说(2200~6000点) | 神话(6500~25000点)',
+        '- 「制造图纸」定价约为同阶成品的 40%，「装备配件」约为 35%。',
+        '- 可穿戴类（武器防具/装备配件/义体改造/载具机甲/从者构装）可附带合理 `attrBonuses`（键名限定 str/agi/vit/spi/per/luk）。',
+        '【输出格式铁律】：严格仅输出一个纯 JSON 数组（不要任何解释文字），每个元素格式如下：',
+        '{"name":"商品名","category":"分类","rarity":"普通/精良/稀有/史诗/传说/神话","price":数字,"limit":0或限购数,"desc":"简明机制与外观描述","attrBonuses":{"agi":2},"targetName":"仅制造图纸填写成品名","targetCategory":"仅制造图纸填写成品分类","craftCost":仅制造图纸填写制造费用数字}',
+        extraPrompt ? `【用户补充世界观要求】：${extraPrompt}` : '',
+    ].filter(Boolean).join('\n');
+
+    const userContent = [
+        buildSystemPromptText(state),
+        formatMvuDigestBlock(mvuDigest),
+        '',
+        '=== 最近剧情（用于识别当前世界观与战力需求） ===',
+        formatRecentContext(recentMessages, 4),
+        '',
+        `=== 宿主轮回检索请求 ===`,
+        `期望物品/关键词: ${params.query || '（未指定关键词，请结合当前世界观随机刷新一批覆盖武器/义体/载具/图纸/技能/配件的特色货架）'}`,
+        `限定分类: ${params.category && params.category !== '全部' ? params.category : '不限（可自由搭配最合适的多样分类）'}`,
+        `生成数量: ${params.count} 件`,
+    ].filter(Boolean).join('\n');
+
+    return [
+        { role: 'system', content: sysPrompt },
+        { role: 'user', content: userContent },
+    ];
+}
+
+export function buildGachaForgeMessages(state, slots = [], { themeLabel = '诸天万界综合池', wishKeyword = '' } = {}, recentMessages = [], extraPrompt = '', mvuDigest = null) {
+    const sysPrompt = [
+        '你是「万界至高系统·诸天轮盘锻造中枢」。',
+        '系统已经在前端通过公平概率与保底算法掷出了本次抽奖每个槽位的【品质(rarity)】与【分类(category)】。',
+        '你的任务是根据当前对话世界观、卡池主题以及宿主的可选祈愿词，为每一个槽位实时具现（命名与设计）一件惊艳、合理且符合该品质逼格的奖品！',
+        '【铁律】：',
+        '1. 必须严格按照输入 `slots` 的数量与顺序输出，绝不允许擅自改变任何槽位的 `rarity` 和 `category`！',
+        '2. 祈愿词只影响物品流派与风味倾向，绝不可让低品质槽位出现超模数值。',
+        '3. 严格仅输出一个纯 JSON 数组，每个元素格式：',
+        '{"slot":1,"name":"奖品名","category":"对应分类","rarity":"对应品质","desc":"风味与实战效果描述","attrBonuses":{"str":2},"targetName":"仅制造图纸填写","targetCategory":"仅制造图纸填写","craftCost":仅制造图纸填写数字}',
+        extraPrompt ? `【用户补充要求】：${extraPrompt}` : '',
+    ].filter(Boolean).join('\n');
+
+    const userContent = [
+        buildSystemPromptText(state),
+        formatMvuDigestBlock(mvuDigest),
+        '',
+        '=== 最近剧情 ===',
+        formatRecentContext(recentMessages, 3),
+        '',
+        `卡池主题: ${themeLabel}`,
+        wishKeyword ? `宿主祈愿倾向: ${wishKeyword}` : '宿主祈愿倾向: 无',
+        `待锻造槽位列表 (${slots.length} 件):`,
+        JSON.stringify(slots),
+    ].filter(Boolean).join('\n');
+
+    return [
+        { role: 'system', content: sysPrompt },
+        { role: 'user', content: userContent },
+    ];
+}
+
+export function parseSubApiItemsPayload(text) {
+    if (!text || typeof text !== 'string') return [];
+    let cleaned = text.trim();
+    // 剥离 markdown 代码块
+    cleaned = cleaned.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+
+    const tryParse = (str) => {
+        try {
+            const parsed = JSON.parse(str);
+            if (Array.isArray(parsed)) return parsed;
+            if (parsed && typeof parsed === 'object') {
+                if (Array.isArray(parsed.items)) return parsed.items;
+                return [parsed];
+            }
+        } catch {
+            return null;
+        }
+        return null;
+    };
+
+    const direct = tryParse(cleaned);
+    if (direct) return direct;
+
+    // 尝试提取最外层 [...]
+    const startArr = cleaned.indexOf('[');
+    const endArr = cleaned.lastIndexOf(']');
+    if (startArr !== -1 && endArr > startArr) {
+        const sliced = tryParse(cleaned.slice(startArr, endArr + 1));
+        if (sliced) return sliced;
+    }
+
+    // 兜底：若模型输出了 [SYS:SHOP_ADD|...] 标签
+    const tags = parseSystemTags(text).filter((t) => t.command === 'SHOP_ADD');
+    if (tags.length > 0) {
+        return tags.map((t) => ({
+            name: t.params['名称'] || t.params.name || t.positional[0] || '未命名造物',
+            price: Number(t.params['价格'] || t.params.price || t.positional[1]) || 300,
+            category: t.params['分类'] || t.params.category || t.positional[2] || '基础补给',
+            rarity: t.params['品质'] || t.params.rarity || '稀有',
+            limit: Number(t.params['限购'] || t.params.limit) || 0,
+            desc: t.params['描述'] || t.params.desc || '系统特供造物。',
+        }));
+    }
+
+    return [];
+}
+
+export function buildAchievementGenMessages(state, recentMessages, userHint = '', extraPrompt = '', mvuDigest = null) {
+    const sysPrompt = [
+        '你是「万界至高系统」的专属剧情成就设立中枢。',
+        '请结合宿主当前世界观、角色能力与最近剧情走向，设立 1~2 个具有里程碑意义的专属剧情成就（后续达成进度将由变量 AI 自动统计）。',
+        '严格仅输出 [SYS:ACH_NEW|名称=...|条件=...|经验=...|通用点=...|属性点=...|称号=...] 标签（每条独立一行），禁止输出多余解释。',
+        SYS_TAG_SPEC,
+        extraPrompt ? `【用户补充要求】：${extraPrompt}` : '',
+    ].filter(Boolean).join('\n');
+
+    const userContent = [
+        buildSystemPromptText(state, { mvuLinked: Boolean(mvuDigest) }),
+        formatMvuDigestBlock(mvuDigest),
+        '',
+        '=== 最近剧情 ===',
+        formatRecentContext(recentMessages, 4),
+        userHint ? `\n【宿主期望成就方向】：${userHint}` : '',
+    ].filter(Boolean).join('\n');
+
+    return [
+        { role: 'system', content: sysPrompt },
+        { role: 'user', content: userContent },
+    ];
+}
+
+export const SUBAPI_SKILL_DEDUCE_COST = 180;
+
+export function buildSkillComprehendMessages(state, recentMessages, { hint = '', category = 'auto' } = {}, extraPrompt = '', mvuDigest = null) {
+    const catMap = {
+        auto: '由系统根据宿主当前装备、战斗风格与剧情危机自动选择最合适的类别（主动/被动/异能）',
+        active: '必须为「主动」战技（适用于实战交锋或危急脱困）',
+        passive: '必须为「被动」熟练度技能或体质专精（常驻生效）',
+        ability: '必须为「异能」超凡能力或血统觉醒',
+    };
+    const sysPrompt = [
+        '你是「万界至高系统」的功法与异能推演中枢。',
+        '请结合宿主当前《缄默之秋3.5》状态、已有技能与特质、手持武装以及最近剧情，为宿主推演领悟 1 项全新、实用且不与已有技能重复的技能或异能。',
+        `类别要求：${catMap[category] || catMap.auto}。`,
+        '【输出格式铁律】：严格仅输出单条 [SYS:SKILL_GAIN|名称=...|类别=主动/被动/异能|品质=精良/稀有/史诗|描述=40字以内的具体实战机制与感官效果] 标签，禁止输出多余解释文字。',
+        extraPrompt ? `【用户补充世界观要求】：${extraPrompt}` : '',
+    ].filter(Boolean).join('\n');
+
+    const userContent = [
+        buildSystemPromptText(state),
+        formatMvuDigestBlock(mvuDigest),
+        '',
+        '=== 最近剧情 ===',
+        formatRecentContext(recentMessages, 4),
+        hint ? `\n【宿主期望推演方向】：${hint}` : '\n【宿主期望推演方向】：结合当前求生处境自动推演最急需的保命或杀敌技能',
+    ].filter(Boolean).join('\n');
+
+    return [
+        { role: 'system', content: sysPrompt },
+        { role: 'user', content: userContent },
+    ];
+}
+
+export function buildSystemAskMessages(state, recentMessages, question, extraPrompt = '', mvuDigest = null) {
+    const sysPrompt = [
+        '你是绑定在宿主脑海中的「万界至高系统」智能主脑，说话风格简洁、理性、带一点网文系统的机械爽感（以【叮！】开头）。',
+        '请结合宿主当前属性面板、已有技能/异能、背包物品和当前剧情局势，为宿主提供加点建议、战术分析、商城选购或剧情推演参考。',
+        extraPrompt ? `【补充设定】：${extraPrompt}` : '',
+    ].filter(Boolean).join('\n');
+
+    const userContent = [
+        buildSystemPromptText(state),
+        formatMvuDigestBlock(mvuDigest),
+        '',
+        '=== 最近剧情 ===',
+        formatRecentContext(recentMessages, 4),
+        '',
+        `=== 宿主的提问 ===\n${question}`,
+    ].filter(Boolean).join('\n');
+
+    return [
+        { role: 'system', content: sysPrompt },
+        { role: 'user', content: userContent },
+    ];
+}
+
+export function hasSystemTags(text) {
+    return parseSystemTags(text).length > 0;
+}

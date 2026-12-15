@@ -1,0 +1,1689 @@
+/**
+ * 《缄默之秋3.5_诺改1.0_MVU优化与末日战斗重做版》MVU 双向桥接引擎
+ * 严格遵循角色卡内嵌 ZOD Schema 与世界书条目 11/12/13/14/31/591 规范。
+ */
+
+import { addLog, pushPendingAction, checkAutoAchievements, applySystemTags } from './core.js';
+
+export const JMZQ_SPECIAL_KEYS = [
+    { key: 'S', name: '力量', desc: '负重上限、近战与投掷伤害、物理破坏' },
+    { key: 'P', name: '感知', desc: '热兵器/弓弩命中、索敌洞察与搜刮发现' },
+    { key: 'E', name: '耐力', desc: '生命/体力上限(100+E×5)、负重与抗感染' },
+    { key: 'C', name: '魅力', desc: '说服议价、领导力与人类敌对战意威慑' },
+    { key: 'I', name: '智力', desc: '技能经验加成、制造配方等级与医疗' },
+    { key: 'A', name: '敏捷', desc: '战斗先手、闪避、潜行与高危地形移动' },
+    { key: 'L', name: '意志', desc: '精神上限(100+L×5)、恐慌与痛觉豁免' },
+];
+
+export const MVU_EMERGENCY_ACTIONS = [
+    { id: 'heal_vital', label: '回满生命/体力', cost: 120, desc: '恢复 HP 与体力至上限，并清除流血/轻伤等常规减益' },
+    { id: 'heal_sanity', label: '稳定精神 SAN', cost: 100, desc: '恢复精神值(sanity)至上限，缓解幻听与理智崩溃' },
+    { id: 'purge_virus', label: '净化 COVID-30', cost: 300, desc: '将感染度(infection)清零，并洗净全身装备“尸血污染”标签' },
+    { id: 'full_supply_clean', label: '饱食洁净补给', cost: 60, desc: '回满饱食、饱水与卫生值，清零全身衣甲与武器脏污度' },
+];
+
+export const MVU_SKILL_RANK_META = {
+    1: { rank: '入门', hit: 0, intent: 1, med: 0, adv: '常规 1d20 检定' },
+    2: { rank: '熟练', hit: 2, intent: 2, med: 15, adv: '稳定完成常规操作（可领悟衍生战术招式）' },
+    3: { rank: '精通', hit: 4, intent: 4, med: 30, adv: '对Lv0/无智行尸攻击享优势(2d20取高)，每战1次快速换弹' },
+    4: { rank: '专家', hit: 6, intent: 6, med: 45, adv: '对≤Lv1目标享优势(2d20取高)，武器卡壳率减半' },
+    5: { rank: '大师', hit: 8, intent: 8, med: 60, adv: '对≤Lv2目标享优势(2d20取高)，快速换弹每回合可用' },
+};
+
+export const MVU_SKILL_UPGRADE_COSTS = { 1: 120, 2: 260, 3: 480, 4: 800 };
+export const MVU_TRAIT_UPGRADE_COSTS = { 1: 200, 2: 380, 3: 620, 4: 950 };
+export const MVU_FOUNDATION_SKILL_COST = 100;
+export const MVU_TACTICAL_UNLOCK_COST = 150;
+export const MVU_TRAIT_AWAKEN_COST = 100;
+
+export function getMvuSkillUpgradeCost(lv) {
+    const cur = clamp(Math.floor(Number(lv) || 1), 1, 5);
+    if (cur >= 5) return Infinity;
+    return MVU_SKILL_UPGRADE_COSTS[cur] || 800;
+}
+
+export function getMvuTraitUpgradeCost(tier) {
+    const cur = clamp(Math.floor(Number(tier) || 1), 1, 5);
+    if (cur >= 5) return Infinity;
+    return MVU_TRAIT_UPGRADE_COSTS[cur] || 950;
+}
+
+export const MVU_FOUNDATION_SKILLS = [
+    {
+        name: '枪械射击',
+        category: '战斗技能',
+        attr: 'P',
+        effectKey: '枪械操控与弹道修正',
+        effectVal: 'Lv.1(入门) 步/手枪基本握持与瞄准呼吸控制，减少无依托射击晃动。',
+        desc: '通过万界系统灌输的军警热兵器基础射手课程，涵盖保险解除、据枪稳姿与故障排除。',
+    },
+    {
+        name: '近身格斗',
+        category: '战斗技能',
+        attr: 'S',
+        effectKey: '冷兵器格挡与发力',
+        effectVal: 'Lv.1(入门) 掌握基础挥砍重心与护头格挡动作，近身缠斗不易被轻易夺刃。',
+        desc: '涵盖冷兵器劈刺轨迹、防扑咬推挡与利用体重卸力的近身保命格斗基础。',
+    },
+    {
+        name: '临床急救',
+        category: '生存专业',
+        attr: 'I',
+        effectKey: '创伤止血与清创',
+        effectVal: 'Lv.1(入门) 能正确使用止血带、消毒棉与无菌敷料处理常规外伤。',
+        desc: '系统灌输的战地急救SOP，包含动脉压迫止血、骨折临时固定与创口防感染清创。',
+    },
+    {
+        name: '机械维修',
+        category: '生存专业',
+        attr: 'I',
+        effectKey: '器械拆解与检修',
+        effectVal: 'Lv.1(入门) 可进行常规枪械保养、车辆基础油水检查与简易部件更换。',
+        desc: '涵盖基础机械公差认知、工具拆装与末世载具及武器耐久维护的实用维修手艺。',
+    },
+    {
+        name: '潜行隐蔽',
+        category: '生存专业',
+        attr: 'A',
+        effectKey: '脚步消音与阴影隐蔽',
+        effectVal: 'Lv.1(入门) 懂得控制落脚重心、避开碎玻璃并利用遮蔽物降低被听觉索敌概率。',
+        desc: '针对听觉敏感型狂病者与敌对哨兵的潜行步态训练，减少移动噪音外泄。',
+    },
+    {
+        name: '废土搜刮',
+        category: '生存专业',
+        attr: 'P',
+        effectKey: '物资辨识与暗格排查',
+        effectVal: 'Lv.1(入门) 搜索废墟时更快锁定高价值补给与夹层暗格，降低翻找噪音。',
+        desc: '熟知末日前商店、药房与办公楼的物资藏匿规律，提升搜刮效率与危险规避意识。',
+    },
+];
+
+const RARITY_TO_QUALITY = {
+    '普通': '普通',
+    '精良': '精良',
+    '稀有': '稀有',
+    '史诗': '史诗',
+    '传说': '传说',
+    '神话': '神话',
+};
+
+const RARITY_TO_ORIGIN = {
+    '普通': '原品民用',
+    '精良': '原品警用',
+    '稀有': '原品军用',
+    '史诗': '原品军用',
+    '传说': '原品军用',
+    '神话': '原品军用',
+};
+
+const RARITY_POWER_SCALE = {
+    '普通': 1.0,
+    '精良': 1.35,
+    '稀有': 1.75,
+    '史诗': 2.25,
+    '传说': 2.9,
+    '神话': 3.8,
+};
+
+const ATTR_TO_SPECIAL = {
+    str: 'S', S: 'S', '力量': 'S',
+    per: 'P', P: 'P', '感知': 'P',
+    vit: 'E', E: 'E', '体质': 'E', '耐力': 'E',
+    C: 'C', '魅力': 'C',
+    spi: 'I', I: 'I', '精神': 'I', '智力': 'I',
+    agi: 'A', A: 'A', '敏捷': 'A',
+    luk: 'L', L: 'L', '气运': 'L', '意志': 'L',
+};
+
+function clamp(n, min, max) {
+    return Math.min(max, Math.max(min, n));
+}
+
+function deepClone(obj) {
+    return JSON.parse(JSON.stringify(obj));
+}
+
+export function isJmzqStatData(statData) {
+    return Boolean(
+        statData
+        && typeof statData === 'object'
+        && statData.SPECIAL
+        && statData['核心状态']
+        && statData['装备']
+        && statData['物品'],
+    );
+}
+
+/**
+ * 从 SillyTavern 当前对话倒序查找最新含《缄默之秋3.5》MVU stat_data 的楼层
+ */
+export function findLatestMvuRecord(stContext, mvuGlobal = globalThis.Mvu) {
+    const chat = Array.isArray(stContext?.chat) ? stContext.chat : [];
+    const maxFloor = chat.length - 1;
+
+    if (mvuGlobal && typeof mvuGlobal.getMvuData === 'function') {
+        const floorCandidates = maxFloor >= 0
+            ? Array.from({ length: Math.min(20, maxFloor + 1) }, (_, idx) => maxFloor - idx)
+            : ['latest', -1, -2, -3];
+        for (const fid of floorCandidates) {
+            try {
+                const bundle = mvuGlobal.getMvuData({ type: 'message', message_id: fid });
+                if (isJmzqStatData(bundle?.stat_data)) {
+                    const resolvedFloor = typeof fid === 'number' ? fid : Math.max(0, maxFloor);
+                    return { floor: resolvedFloor, bundle: deepClone(bundle), statData: null };
+                }
+            } catch {
+                // 忽略单楼层读取异常，继续向下寻找
+            }
+        }
+    }
+
+    for (let i = maxFloor; i >= 0; i--) {
+        const msg = chat[i];
+        const vars = msg?.variables;
+        if (!vars) continue;
+        const bundle = Array.isArray(vars) ? vars[msg.swipe_id || 0] : vars;
+        if (isJmzqStatData(bundle?.stat_data)) {
+            return { floor: i, bundle: deepClone(bundle), statData: null };
+        }
+    }
+
+    return null;
+}
+
+export async function commitMvuRecord(record, stContext, mvuGlobal = globalThis.Mvu) {
+    if (!record?.bundle?.stat_data) return false;
+    if (mvuGlobal && typeof mvuGlobal.replaceMvuData === 'function') {
+        try {
+            await mvuGlobal.replaceMvuData(record.bundle, { type: 'message', message_id: record.floor });
+            return true;
+        } catch (err) {
+            console.warn('[万界至高系统] Mvu.replaceMvuData 失败，尝试直接写回 chat.variables:', err);
+        }
+    }
+    const msg = stContext?.chat?.[record.floor];
+    if (msg?.variables) {
+        if (Array.isArray(msg.variables)) {
+            msg.variables[msg.swipe_id || 0] = record.bundle;
+        } else {
+            msg.variables = record.bundle;
+        }
+        return true;
+    }
+    return false;
+}
+
+export function extractJmzqDigest(statData, sysState = null) {
+    if (!isJmzqStatData(statData)) return null;
+    const core = statData['核心状态'] || {};
+    const env = statData['环境'] || {};
+    const load = statData['_负载'] || {};
+    const sp = statData.SPECIAL || {};
+    const equip = statData['装备'] || {};
+    const mainHandNames = Object.keys(equip['主手'] || {});
+    const offHandNames = Object.keys(equip['副手'] || {});
+    const tasks = Array.isArray(statData['任务队列']) ? statData['任务队列'] : [];
+
+    // 解析角色卡技能列表（主动优先、等级高优先）
+    const skillsMap = statData['技能'] && typeof statData['技能'] === 'object' ? statData['技能'] : {};
+    const skills = Object.entries(skillsMap).map(([name, raw]) => {
+        const obj = (raw && typeof raw === 'object') ? raw : { level: raw, category: '生存专业', type: '被动', cost: '', tags: [], effects: {}, desc: '' };
+        const level = clamp(Math.floor(Number(obj.level) || 1), 1, 5);
+        const type = obj.type === '主动' || Boolean(obj.cost && String(obj.cost).trim()) ? '主动' : '被动';
+        const category = ['战斗技能', '生存专业', '战术招式'].includes(obj.category)
+            ? obj.category
+            : (type === '主动' ? '战术招式' : '生存专业');
+        const tags = Array.isArray(obj.tags) ? obj.tags.filter(Boolean) : [];
+        const effects = obj.effects && typeof obj.effects === 'object' && !Array.isArray(obj.effects) ? obj.effects : {};
+        const hasDerivedTactical = Object.entries(skillsMap).some(([otherName, otherRaw]) => {
+            if (otherName === name) return false;
+            const oTags = Array.isArray(otherRaw?.tags) ? otherRaw.tags : [];
+            return otherName === `${name}·战技` || oTags.some((t) => String(t).includes(`衍生自:${name}`));
+        });
+        return {
+            name,
+            level,
+            rank: MVU_SKILL_RANK_META[level]?.rank || '入门',
+            category,
+            type,
+            cost: String(obj.cost || '').trim(),
+            tags,
+            effects,
+            desc: String(obj.desc || obj['描述'] || ''),
+            upgradeCost: getMvuSkillUpgradeCost(level),
+            hasDerivedTactical,
+        };
+    }).sort((a, b) => {
+        const ta = a.type === '主动' ? 0 : 1;
+        const tb = b.type === '主动' ? 0 : 1;
+        if (ta !== tb) return ta - tb;
+        return b.level - a.level;
+    });
+
+    // 解析角色卡自定义异能/特质
+    const traitObj = statData['特质'] || {};
+    const customList = Array.isArray(traitObj['自定义']) ? traitObj['自定义'] : [];
+    const customDetails = traitObj['自定义详情'] && typeof traitObj['自定义详情'] === 'object' ? traitObj['自定义详情'] : {};
+    const customTraits = customList.map((rawItem) => {
+        const key = typeof rawItem === 'string' ? rawItem : String(rawItem?.name || rawItem?.名称 || '');
+        if (!key) return null;
+        const cleanName = key.replace(/^\[[^\]]+\]/, '').trim() || key;
+        const detail = customDetails[key] || {};
+        const rawDesc = String(detail['描述'] || detail.desc || '');
+        const combatEffect = String(detail['战斗常驻效果'] || '');
+        const tierMatch = `${combatEffect} ${rawDesc}`.match(/系统进化·(\d)阶/);
+        const storedTier = Number(sysState?.mvuTraitTiers?.[key]) || (tierMatch ? Number(tierMatch[1]) : 1);
+        const tier = clamp(Math.floor(storedTier), 1, 5);
+        const hasActiveMove = Boolean(
+            skillsMap[cleanName]
+            || skillsMap[`${cleanName}·释放`]
+            || skillsMap[`${cleanName}·超频`],
+        );
+        return {
+            key,
+            cleanName,
+            tier,
+            desc: rawDesc,
+            attrMod: String(detail['属性修正'] || ''),
+            combatEffect,
+            upgradeCost: getMvuTraitUpgradeCost(tier),
+            hasActiveMove,
+            isSystemCreated: key.startsWith('[系统异能]') || key.startsWith('[系统义体]') || key === '[扩展异能]质形重构',
+        };
+    }).filter(Boolean);
+
+    // 解析扩展内容中的「质形重构」异能（亚空间 + 图谱库 + 金手指）
+    const ext = statData['扩展内容'] || {};
+    const arcSub = statData['亚空间'] || {};
+    const arcMatsMap = arcSub['材料'] && typeof arcSub['材料'] === 'object' ? arcSub['材料'] : {};
+    const arcMaterials = Object.entries(arcMatsMap).map(([matName, val]) => {
+        const kg = typeof val === 'number' ? val : Number(val?.KG ?? val?.kg ?? 0);
+        return { name: matName, kg: Math.round(kg * 1000) / 1000 };
+    }).filter((m) => m.kg > 0);
+    const arcTotalKg = Math.round(arcMaterials.reduce((s, m) => s + m.kg, 0) * 1000) / 1000;
+
+    const arcBpMap = statData['图谱库'] && typeof statData['图谱库'] === 'object' ? statData['图谱库'] : {};
+    const arcBlueprints = Object.entries(arcBpMap).map(([bpName, bp]) => ({
+        name: bpName,
+        category: String(bp?.['通用品类'] || ''),
+        quality: String(bp?.['品质'] || '普通'),
+        output: String(bp?.['产出属性'] || ''),
+        materials: Array.isArray(bp?.['材料']) ? bp['材料'] : [],
+    }));
+
+    const goldenFinger = statData['金手指'] || {};
+    const mrEnabled = Boolean(ext['质形重构'] || goldenFinger['已觉醒'] || statData['亚空间'] || statData['图谱库']);
+    const mrKey = '[扩展异能]质形重构';
+    const mrTier = clamp(Math.floor(Number(sysState?.mvuTraitTiers?.[mrKey]) || 1), 1, 5);
+    const matterReconstruct = {
+        enabled: mrEnabled,
+        awakened: Boolean(goldenFinger['已觉醒'] ?? mrEnabled),
+        tier: mrTier,
+        upgradeCost: getMvuTraitUpgradeCost(mrTier),
+        materials: arcMaterials,
+        totalKg: arcTotalKg,
+        blueprints: arcBlueprints,
+        permBoosts: goldenFinger['永久增幅记录'] || {},
+        tempBoosts: Array.isArray(goldenFinger['临时增幅']) ? goldenFinger['临时增幅'] : [],
+        hasActiveMove: Boolean(skillsMap['质形重构·瞬息解构'] || skillsMap['质形重构']),
+    };
+
+    return {
+        worldPhase: statData['世界阶段'] || '未知阶段',
+        time: env['时间'] || '',
+        location: env.location || '',
+        threat: env.threat_level || '',
+        noise: env.noise || '',
+        special: {
+            S: Number(sp.S) || 0,
+            P: Number(sp.P) || 0,
+            E: Number(sp.E) || 0,
+            C: Number(sp.C) || 0,
+            I: Number(sp.I) || 0,
+            A: Number(sp.A) || 0,
+            L: Number(sp.L) || 0,
+        },
+        core: {
+            hp: Number(core.hp_current) || 0,
+            hpMax: Number(core.hp_max) || 100,
+            stamina: Number(core.stamina_current) || 0,
+            staminaMax: Number(core.stamina_max) || 100,
+            sanity: Number(core.sanity_current) || 0,
+            sanityMax: Number(core.sanity_max) || 100,
+            hunger: Number(core.hunger_current) || 0,
+            thirst: Number(core.thirst_current) || 0,
+            infection: Number(core.infection_current) || 0,
+            hygiene: Number(core.hygiene_current) || 0,
+        },
+        load: {
+            weight: Number(load['当前总重_kg']) || 0,
+            maxWeight: Number(load['负重上限_kg']) || 25,
+            tier: load['负重档位'] || '舒适',
+            cumbersomeness: Number(load['总累赘度']) || 0,
+        },
+        mainHand: mainHandNames[0] || '',
+        offHand: offHandNames[0] || '',
+        activeTasks: tasks.filter((t) => t && t['状态'] !== '已完成' && t['状态'] !== '已取消').map((t) => t['目标']),
+        vehicles: Object.keys(statData['载具'] || {}),
+        skills,
+        customTraits,
+        matterReconstruct,
+    };
+}
+
+// ==================== SPECIAL 加点 & 末日急救 ====================
+
+export function allocateMvuSpecial(statData, sysState, spKey, amount = 1) {
+    if (!isJmzqStatData(statData)) return { ok: false, reason: '当前对话未检测到《缄默之秋3.5》MVU 数据' };
+    if (!statData.SPECIAL || !(spKey in statData.SPECIAL)) {
+        return { ok: false, reason: `无效的 SPECIAL 属性键: ${spKey}` };
+    }
+    const count = Math.max(1, Math.floor(Number(amount) || 1));
+    if (sysState.freeAttrPoints < count) {
+        return { ok: false, reason: `自由属性点不足（需要 ${count}，当前 ${sysState.freeAttrPoints}）` };
+    }
+    const curVal = Number(statData.SPECIAL[spKey]) || 0;
+    if (curVal >= 10) {
+        return { ok: false, reason: `SPECIAL.${spKey} 已达传说上限 10` };
+    }
+    const actualAdd = Math.min(count, 10 - curVal);
+    sysState.freeAttrPoints -= actualAdd;
+    statData.SPECIAL[spKey] = curVal + actualAdd;
+
+    // 同步按卡内公式重算上限
+    const core = statData['核心状态'];
+    if (spKey === 'E' && core) {
+        const newMax = clamp(100 + statData.SPECIAL.E * 5, 50, 150);
+        const delta = newMax - (Number(core.hp_max) || 100);
+        core.hp_max = newMax;
+        core.stamina_max = newMax;
+        if (delta > 0) {
+            core.hp_current = Math.min(newMax, (Number(core.hp_current) || 0) + delta);
+            core.stamina_current = Math.min(newMax, (Number(core.stamina_current) || 0) + delta);
+        }
+    }
+    if (spKey === 'L' && core) {
+        const newSanMax = clamp(100 + statData.SPECIAL.L * 5, 50, 150);
+        const delta = newSanMax - (Number(core.sanity_max) || 100);
+        core.sanity_max = newSanMax;
+        if (delta > 0) {
+            core.sanity_current = Math.min(newSanMax, (Number(core.sanity_current) || 0) + delta);
+        }
+    }
+
+    const spMeta = JMZQ_SPECIAL_KEYS.find((s) => s.key === spKey);
+    const msg = `消耗 ${actualAdd} 自由属性点，MVU【${spMeta?.name || spKey} (${spKey})】提升至 ${statData.SPECIAL[spKey]}！`;
+    addLog(sysState, 'attr', msg);
+    pushPendingAction(sysState, `宿主通过系统将自身 SPECIAL.${spKey} 强化至 ${statData.SPECIAL[spKey]}`);
+    return { ok: true, newValue: statData.SPECIAL[spKey], message: msg };
+}
+
+export function applyMvuEmergencyAction(statData, sysState, actionId) {
+    if (!isJmzqStatData(statData)) return { ok: false, reason: '未检测到 MVU 状态数据' };
+    const spec = MVU_EMERGENCY_ACTIONS.find((a) => a.id === actionId);
+    if (!spec) return { ok: false, reason: '未知的急救操作' };
+    if (sysState.points < spec.cost) {
+        return { ok: false, reason: `通用点不足（需要 ${spec.cost}，当前 ${sysState.points}）` };
+    }
+
+    sysState.points -= spec.cost;
+    sysState.totalPointsSpent += spec.cost;
+    const core = statData['核心状态'];
+    let msg = '';
+
+    if (actionId === 'heal_vital') {
+        core.hp_current = core.hp_max || 100;
+        core.stamina_current = core.stamina_max || 100;
+        if (statData['状态效果']) {
+            for (const effName of Object.keys(statData['状态效果'])) {
+                if (/流血|擦伤|轻伤|扭伤|淤青|疲惫/.test(effName)) {
+                    delete statData['状态效果'][effName];
+                }
+            }
+        }
+        msg = `消耗 ${spec.cost} 通用点，生命与体力已恢复至满值（${core.hp_current}/${core.hp_max}）！`;
+        pushPendingAction(sysState, '宿主消耗通用点激活系统生命急救，伤势与体力瞬间恢复满值');
+    } else if (actionId === 'heal_sanity') {
+        core.sanity_current = core.sanity_max || 100;
+        msg = `消耗 ${spec.cost} 通用点，精神值(SAN)已稳定至满值（${core.sanity_current}/${core.sanity_max}）！`;
+        pushPendingAction(sysState, '宿主激活系统精神镇静，理智与情绪重归清明');
+    } else if (actionId === 'purge_virus') {
+        core.infection_current = 0;
+        // 清理全身装备与物品的尸血污染标签
+        for (const slotMap of Object.values(statData['装备'] || {})) {
+            for (const eq of Object.values(slotMap || {})) {
+                if (Array.isArray(eq?.tags)) {
+                    eq.tags = eq.tags.filter((t) => t !== '尸血污染');
+                }
+            }
+        }
+        msg = `消耗 ${spec.cost} 通用点，COVID-30 感染度已彻底清零，装备尸血污染已净化！`;
+        pushPendingAction(sysState, '宿主花费巨额通用点净化体内 COVID-30 病毒，感染危机解除');
+    } else if (actionId === 'full_supply_clean') {
+        core.hunger_current = core.hunger_max || 100;
+        core.thirst_current = core.thirst_max || 100;
+        core.hygiene_current = core.hygiene_max || 100;
+        for (const slotMap of Object.values(statData['装备'] || {})) {
+            for (const eq of Object.values(slotMap || {})) {
+                if (eq && 'dirtiness' in eq) delete eq.dirtiness;
+            }
+        }
+        msg = `消耗 ${spec.cost} 通用点，饱食/饱水/卫生值已补满，全身衣甲污渍已清除！`;
+        pushPendingAction(sysState, '宿主使用系统全能补给与洁净光环，饥渴消除且全身焕然一新');
+    }
+
+    addLog(sysState, 'shop', msg);
+    checkAutoAchievements(sysState);
+    return { ok: true, message: msg };
+}
+
+// ==================== ZOD 规范实体具现转换器 ====================
+
+function formatSpecialModString(attrBonuses) {
+    if (!attrBonuses || typeof attrBonuses !== 'object') return '';
+    const agg = {};
+    for (const [k, v] of Object.entries(attrBonuses)) {
+        const sp = ATTR_TO_SPECIAL[k];
+        const num = Math.floor(Number(v) || 0);
+        if (sp && num > 0) {
+            // 将系统面板小数值柔和映射为 -10..10 的 SPECIAL 修正（1~3点）
+            const scaled = clamp(Math.ceil(num / 2), 1, 4);
+            agg[sp] = Math.min(4, (agg[sp] || 0) + scaled);
+        }
+    }
+    return Object.entries(agg).map(([k, v]) => `${k}:${v}`).join(',');
+}
+
+function inferWeaponSlotAndKind(name, desc) {
+    const text = `${name} ${desc}`;
+    const isFirearm = /枪|步枪|手枪|霰弹|狙击|机枪|冲锋|左轮|火炮|脉冲|电磁|激光|发射器|弓|弩/.test(text);
+    const isMelee = /刀|剑|刃|斧|矛|棍|锤|匕首|爪|鞭|盾/.test(text);
+    if (isFirearm) return { kind: 'firearm', slot: /手枪|左轮|微冲/.test(text) ? '副手' : '主手' };
+    if (isMelee) return { kind: 'melee', slot: /匕首|短刀|爪/.test(text) ? '副手' : '主手' };
+    return { kind: 'armor', slot: inferArmorSlot(name, desc) };
+}
+
+function inferArmorSlot(name, desc) {
+    const text = `${name} ${desc}`;
+    if (/头盔|面罩|头套|目镜|眼镜/.test(text)) return /面罩|防毒/.test(text) ? '面部' : '头部';
+    if (/护符|项链|项圈|围巾/.test(text)) return '颈部';
+    if (/手套|护腕|臂铠/.test(text)) return '手部';
+    if (/戒|腰带|枪套|腰包|储物/.test(text)) return '腰胯';
+    if (/护膝|裤|腿甲/.test(text)) return '腿部';
+    if (/靴|鞋|战靴/.test(text)) return '足部';
+    if (/背包|背负|翼|外骨骼|披风/.test(text)) return '背负';
+    return '躯干';
+}
+
+function inferCaliber(name, desc) {
+    const text = `${name} ${desc}`;
+    if (/9mm|手枪|冲锋|左轮/.test(text)) return '9mm弹药';
+    if (/霰弹|12号/.test(text)) return '12号霰弹';
+    if (/狙击|\.338|\.50|反器材/.test(text)) return '.338狙击弹';
+    if (/7\.62/.test(text)) return '7.62mm弹药';
+    if (/电磁|脉冲|激光|能量/.test(text)) return '高能电池';
+    return '5.56mm弹药';
+}
+
+function inferVehicleType(name, desc) {
+    const text = `${name} ${desc}`;
+    if (/摩托|二轮|单车|机车/.test(text)) return '二轮载具';
+    if (/房车|移动基地|堡垒|飞艇/.test(text)) return '基地型载具';
+    if (/装甲|坦克|步战|重卡|外骨骼/.test(text)) return '重装载具';
+    if (/直升机|战机|无人机|飞行|浮空/.test(text)) return '航空载具';
+    if (/船|艇|舰/.test(text)) return '水上载具';
+    if (/货车|皮卡|卡车|厢车/.test(text)) return '商用车辆';
+    return '民用汽车';
+}
+
+function inferVehiclePartType(name, desc) {
+    const text = `${name} ${desc}`;
+    if (/机枪|火炮|武器|挂架|导弹/.test(text)) return '武器挂架';
+    if (/引擎|发动机|涡轮|电机/.test(text)) return '引擎';
+    if (/胎|履带/.test(text)) return /履带/.test(text) ? '履带' : '轮胎';
+    if (/装甲|牛栏|防撞|护盾/.test(text)) return '装甲';
+    if (/货厢|后备箱|扩容/.test(text)) return '后备箱';
+    if (/航电|雷达|夜视/.test(text)) return '航电系统';
+    return '车载设备';
+}
+
+function mapSystemLvToMvuLv(sysLv) {
+    const lv = Math.max(1, Math.floor(Number(sysLv) || 1));
+    if (lv <= 1) return 1;
+    if (lv <= 3) return 2;
+    if (lv <= 5) return 3;
+    if (lv <= 8) return 4;
+    return 5;
+}
+
+function upsertTagPrefix(tags, prefix, newValue) {
+    const list = Array.isArray(tags) ? tags.filter((t) => !String(t).startsWith(prefix)) : [];
+    list.push(`${prefix}${newValue}`);
+    return list;
+}
+
+function parseAttrModPairs(attrModStr) {
+    const pairs = [];
+    for (const part of String(attrModStr || '').split(/[,，]/)) {
+        const m = part.trim().match(/^([SPECIAL])\s*[:：]\s*(-?\d+)$/i);
+        if (m) pairs.push({ key: m[1].toUpperCase(), val: Number(m[2]) });
+    }
+    return pairs;
+}
+
+export function upgradeMvuSkill(statData, sysState, skillName) {
+    if (!isJmzqStatData(statData)) return { ok: false, reason: '当前对话未检测到《缄默之秋3.5》MVU 数据' };
+    statData['技能'] = statData['技能'] || {};
+    const raw = statData['技能'][skillName];
+    if (!raw) return { ok: false, reason: `角色卡 MVU 技能栏中未找到【${skillName}】` };
+
+    const sk = (typeof raw === 'object' && !Array.isArray(raw))
+        ? raw
+        : { level: Number(raw) || 1, category: '生存专业', type: '被动', cost: '', tags: [], effects: {}, desc: '' };
+    statData['技能'][skillName] = sk;
+
+    const curLv = clamp(Math.floor(Number(sk.level) || 1), 1, 5);
+    if (curLv >= 5) return { ok: false, reason: `【${skillName}】已达角色卡大师上限 Lv.5` };
+
+    const cost = getMvuSkillUpgradeCost(curLv);
+    if (sysState.exp < cost) {
+        return { ok: false, reason: `通用经验值不足（需要 ${cost}，当前 ${sysState.exp}）` };
+    }
+
+    sysState.exp -= cost;
+    const newLv = curLv + 1;
+    const meta = MVU_SKILL_RANK_META[newLv] || MVU_SKILL_RANK_META[5];
+    sk.level = newLv;
+    sk.type = sk.type === '主动' || Boolean(sk.cost && String(sk.cost).trim()) ? '主动' : '被动';
+    sk.category = ['战斗技能', '生存专业', '战术招式'].includes(sk.category)
+        ? sk.category
+        : (sk.type === '主动' ? '战术招式' : '生存专业');
+    sk.tags = Array.isArray(sk.tags) ? sk.tags : [];
+    sk.effects = sk.effects && typeof sk.effects === 'object' && !Array.isArray(sk.effects) ? sk.effects : {};
+
+    if (sk.type === '主动') {
+        const newPower = clamp(14 + newLv * 9, 20, 65);
+        sk.tags = upsertTagPrefix(sk.tags, '威力: ', newPower);
+        sk.tags = upsertTagPrefix(sk.tags, '攻击: ', newPower);
+        const effKeys = Object.keys(sk.effects);
+        if (effKeys.length > 0) {
+            const firstKey = effKeys[0];
+            const cleanText = String(sk.effects[firstKey] || '').replace(/\s*\[系统强化:[^\]]*\]/g, '').trim();
+            sk.effects[firstKey] = `${cleanText} [系统强化: Lv.${newLv}${meta.rank}·威力${newPower}]`.trim();
+        } else {
+            sk.effects[skillName] = `[消耗: ${sk.cost || '攻击: 8体力'}] [单体(敌方)] 威力 ${newPower}，系统灌顶强化至 Lv.${newLv}${meta.rank}`;
+        }
+    } else if (sk.category === '战斗技能') {
+        sk.effects['系统战斗熟练修正'] = `Lv.${newLv}(${meta.rank}) 命中+${meta.hit}, 意图+${meta.intent} | ${meta.adv}`;
+    } else {
+        const isMed = /医|急救|包扎|外科|治疗/.test(`${skillName} ${sk.desc || ''}`);
+        sk.effects['系统专业熟练修正'] = `Lv.${newLv}(${meta.rank}) 专业检定+${meta.hit}${isMed ? `，医疗效能+${meta.med}%` : ''}`;
+    }
+
+    const baseDesc = String(sk.desc || '').replace(/\s*【系统灌顶·Lv\.\d[^】]*】/g, '').trim();
+    sk.desc = `${baseDesc}【系统灌顶·Lv.${newLv}${meta.rank}：肌肉记忆与临场判断已跃迁固化】`.trim();
+
+    // 若系统技能库也有同名技能，同步对齐等级
+    const sysSkill = (sysState.skills || []).find((s) => s.name === skillName);
+    if (sysSkill) {
+        sysSkill.level = Math.max(sysSkill.level || 1, newLv * 2);
+    }
+
+    sysState.mvuMaxSkillLv = Math.max(Number(sysState.mvuMaxSkillLv) || 0, newLv);
+    const msg = `消耗 ${cost} 通用经验，MVU 技能【${skillName}】突破至 Lv.${newLv}（${meta.rank}）！`;
+    addLog(sysState, 'skill', msg);
+    pushPendingAction(sysState, `宿主消耗 ${cost} 通用经验将【${skillName}】强化至 Lv.${newLv}(${meta.rank})`);
+    const unlockedAchievements = checkAutoAchievements(sysState);
+    return { ok: true, newLevel: newLv, cost, message: msg, unlockedAchievements };
+}
+
+export function learnMvuFoundationSkill(statData, sysState, skillName) {
+    if (!isJmzqStatData(statData)) return { ok: false, reason: '当前对话未检测到《缄默之秋3.5》MVU 数据' };
+    const preset = MVU_FOUNDATION_SKILLS.find((s) => s.name === skillName);
+    if (!preset) return { ok: false, reason: `未找到基础技能模板：${skillName}` };
+    statData['技能'] = statData['技能'] || {};
+    if (statData['技能'][preset.name]) {
+        return { ok: false, reason: `角色卡已拥有【${preset.name}】，请直接升级` };
+    }
+    if (sysState.exp < MVU_FOUNDATION_SKILL_COST) {
+        return { ok: false, reason: `通用经验值不足（需要 ${MVU_FOUNDATION_SKILL_COST}，当前 ${sysState.exp}）` };
+    }
+
+    sysState.exp -= MVU_FOUNDATION_SKILL_COST;
+    statData['技能'][preset.name] = {
+        level: 1,
+        category: preset.category,
+        type: '被动',
+        cost: '',
+        tags: [`关联属性: ${preset.attr}`],
+        effects: {
+            [preset.effectKey]: preset.effectVal,
+        },
+        desc: preset.desc,
+    };
+
+    sysState.mvuMaxSkillLv = Math.max(Number(sysState.mvuMaxSkillLv) || 0, 1);
+    const msg = `消耗 ${MVU_FOUNDATION_SKILL_COST} 通用经验，已将【${preset.name}】(Lv.1 入门) 直接灌顶至角色卡 MVU！`;
+    addLog(sysState, 'skill', msg);
+    pushPendingAction(sysState, `宿主通过系统灌顶掌握基础技能【${preset.name}】(Lv.1 入门)`);
+    const unlockedAchievements = checkAutoAchievements(sysState);
+    return { ok: true, cost: MVU_FOUNDATION_SKILL_COST, message: msg, unlockedAchievements };
+}
+
+export function unlockMvuTacticalMove(statData, sysState, baseSkillName) {
+    if (!isJmzqStatData(statData)) return { ok: false, reason: '当前对话未检测到《缄默之秋3.5》MVU 数据' };
+    statData['技能'] = statData['技能'] || {};
+    const base = statData['技能'][baseSkillName];
+    if (!base) return { ok: false, reason: `未找到基础技能【${baseSkillName}】` };
+    const baseLv = clamp(Math.floor(Number(base.level) || 1), 1, 5);
+    if (baseLv < 2) return { ok: false, reason: `【${baseSkillName}】需达到 Lv.2(熟练) 才可领悟衍生战术招式` };
+
+    const already = Object.entries(statData['技能']).some(([k, v]) => {
+        const t = Array.isArray(v?.tags) ? v.tags : [];
+        return k === `${baseSkillName}·战技` || t.some((x) => String(x).includes(`衍生自:${baseSkillName}`));
+    });
+    if (already) return { ok: false, reason: `【${baseSkillName}】已领悟衍生战术招式，无需重复解锁` };
+
+    if (sysState.exp < MVU_TACTICAL_UNLOCK_COST) {
+        return { ok: false, reason: `通用经验值不足（需要 ${MVU_TACTICAL_UNLOCK_COST}，当前 ${sysState.exp}）` };
+    }
+
+    let tpl;
+    if (/枪|射|狙|弓|弩/.test(baseSkillName)) {
+        tpl = {
+            name: '精准点射',
+            cost: '攻击: 8体力, 2发弹药',
+            attr: 'P',
+            target: '单体(敌方)',
+            dist: '中远程(20)',
+            fn: '伤害',
+            desc: `依托【${baseSkillName}】练就的短点射控制，压低枪口上跳精准命中目标要害。`,
+            eff: '稳定瞄准并连续点射要害，命中检定获得熟练加值并强化部位命中',
+        };
+    } else if (/格斗|近战|刀|剑|拳|刺/.test(baseSkillName)) {
+        tpl = {
+            name: '破甲突刺',
+            cost: '攻击: 8体力',
+            attr: 'S',
+            target: '单体(敌方)',
+            dist: '贴身(1)',
+            fn: '伤害',
+            desc: `由【${baseSkillName}】推演出的近身破防发力招式，集中全身重心贯入一点。`,
+            eff: '蓄力爆发突刺或重劈，对护甲与骨质部位造成额外撕裂破甲伤害',
+        };
+    } else if (/医|急救|护理/.test(baseSkillName)) {
+        tpl = {
+            name: '战地紧急止血',
+            cost: '动作: 8体力',
+            attr: 'I',
+            target: '单体(友方)',
+            dist: '贴身(1)',
+            fn: '治疗',
+            desc: `基于【${baseSkillName}】沉淀的战地抢救直觉，可在交火间隙极限封堵出血点。`,
+            eff: '在战斗回合内快速稳住伤员生命体征并压制流血失血状态',
+        };
+    } else if (/潜行|闪避|身法|通勤/.test(baseSkillName)) {
+        tpl = {
+            name: '灵巧脱身步',
+            cost: '动作: 6体力',
+            attr: 'A',
+            target: '自身',
+            dist: '贴身(0)',
+            fn: '增益',
+            desc: `由【${baseSkillName}】脱胎而出的极限位移步法，擅长在狭窄地形与围堵中切出安全身位。`,
+            eff: '[位移: 2] 本回合大幅提升闪避与脱战绕行检定，快速脱离近身缠斗',
+        };
+    } else {
+        tpl = {
+            name: `${baseSkillName}·临场急智`,
+            cost: '动作: 6体力',
+            attr: 'I',
+            target: '自身',
+            dist: '贴身(0)',
+            fn: '增益',
+            desc: `将【${baseSkillName}】的专业素养转化为战时高速决策本能，从容洞察局势破绽。`,
+            eff: '冷静扫描战场地形与目标破绽，为本回合后续行动提供战术先手修正',
+        };
+    }
+
+    if (statData['技能'][tpl.name]) {
+        tpl.name = `${baseSkillName}·${tpl.name}`;
+    }
+
+    const power = clamp(14 + baseLv * 9, 20, 65);
+    sysState.exp -= MVU_TACTICAL_UNLOCK_COST;
+    statData['技能'][tpl.name] = {
+        level: baseLv,
+        category: '战术招式',
+        type: '主动',
+        cost: tpl.cost,
+        tags: [
+            `关联属性: ${tpl.attr}`,
+            tpl.target,
+            `有效距离: ${tpl.dist}`,
+            `核心功能: ${tpl.fn}`,
+            `威力: ${power}`,
+            `衍生自:${baseSkillName}`,
+        ],
+        effects: {
+            [tpl.name]: `[消耗: ${tpl.cost}] [${tpl.target}] [有效距离: ${tpl.dist}] ${tpl.eff}`,
+        },
+        desc: tpl.desc,
+    };
+
+    const msg = `消耗 ${MVU_TACTICAL_UNLOCK_COST} 通用经验，由【${baseSkillName}】领悟主动战术招式【${tpl.name}】(Lv.${baseLv})，已写入战斗行动选择器！`;
+    addLog(sysState, 'skill', msg);
+    pushPendingAction(sysState, `宿主从【${baseSkillName}】中领悟主动战术招式【${tpl.name}】`);
+    return { ok: true, moveName: tpl.name, cost: MVU_TACTICAL_UNLOCK_COST, message: msg };
+}
+
+export function upgradeMvuCustomTrait(statData, sysState, traitKey) {
+    if (!isJmzqStatData(statData)) return { ok: false, reason: '当前对话未检测到《缄默之秋3.5》MVU 数据' };
+    const traitObj = statData['特质'];
+    if (!traitObj || !Array.isArray(traitObj['自定义']) || !traitObj['自定义'].includes(traitKey)) {
+        return { ok: false, reason: `角色卡未找到自定义异能/特质【${traitKey}】` };
+    }
+
+    traitObj['自定义详情'] = traitObj['自定义详情'] || {};
+    const detail = traitObj['自定义详情'][traitKey] || { 描述: '', 属性修正: '', 战斗常驻效果: '' };
+    traitObj['自定义详情'][traitKey] = detail;
+
+    sysState.mvuTraitTiers = sysState.mvuTraitTiers && typeof sysState.mvuTraitTiers === 'object' ? sysState.mvuTraitTiers : {};
+    const tierMatch = `${detail['战斗常驻效果'] || ''} ${detail['描述'] || ''}`.match(/系统进化·(\d)阶/);
+    const curTier = clamp(Math.floor(Number(sysState.mvuTraitTiers[traitKey]) || (tierMatch ? Number(tierMatch[1]) : 1)), 1, 5);
+    if (curTier >= 5) {
+        return { ok: false, reason: `【${traitKey}】已进化至圆满 V 阶` };
+    }
+
+    const cost = getMvuTraitUpgradeCost(curTier);
+    if (sysState.exp < cost) {
+        return { ok: false, reason: `通用经验值不足（需要 ${cost}，当前 ${sysState.exp}）` };
+    }
+
+    sysState.exp -= cost;
+    const newTier = curTier + 1;
+    sysState.mvuTraitTiers[traitKey] = newTier;
+
+    // 强化属性修正：首项主属性 +1（上限 8）
+    const pairs = parseAttrModPairs(detail['属性修正']);
+    if (pairs.length > 0) {
+        pairs[0].val = Math.min(8, pairs[0].val + 1);
+        detail['属性修正'] = pairs.map((p) => `${p.key}:${p.val}`).join(',');
+    } else {
+        detail['属性修正'] = 'L:1,P:1';
+    }
+
+    const cleanCombat = String(detail['战斗常驻效果'] || '').replace(/\s*\[系统进化·\d阶\][^[]*/g, '').trim();
+    detail['战斗常驻效果'] = `${cleanCombat} [系统进化·${newTier}阶] 异能出力上限提升，精神负荷与副作用反噬减轻`.trim();
+
+    const cleanDesc = String(detail['描述'] || '').replace(/\s*【系统进化·\d阶[^】]*】/g, '').trim();
+    detail['描述'] = `${cleanDesc}【系统进化·${newTier}阶：本源回路扩展，核心属性修正已强化为 ${detail['属性修正']}】`.trim();
+
+    // 若已具现对应主动技能，同步提升技能等级
+    const cleanName = traitKey.replace(/^\[[^\]]+\]/, '').trim() || traitKey;
+    const moveName = statData['技能']?.[cleanName]
+        ? cleanName
+        : statData['技能']?.[`${cleanName}·释放`]
+            ? `${cleanName}·释放`
+            : statData['技能']?.[`${cleanName}·超频`]
+                ? `${cleanName}·超频`
+                : '';
+    if (moveName && statData['技能'][moveName]) {
+        const mv = statData['技能'][moveName];
+        mv.level = Math.max(Number(mv.level) || 1, newTier);
+        const newPower = clamp(18 + newTier * 8, 20, 65);
+        mv.tags = upsertTagPrefix(mv.tags, '威力: ', newPower);
+        mv.tags = upsertTagPrefix(mv.tags, '攻击: ', newPower);
+    }
+
+    const msg = `消耗 ${cost} 通用经验，【${traitKey}】进化至 ${newTier} 阶（属性修正 ${detail['属性修正']}）！`;
+    addLog(sysState, 'skill', msg);
+    pushPendingAction(sysState, `宿主消耗 ${cost} 通用经验进化自身异能/特质【${traitKey}】至 ${newTier} 阶`);
+    return { ok: true, newTier, attrMod: detail['属性修正'], cost, message: msg };
+}
+
+export function awakenMvuTraitActiveMove(statData, sysState, traitKey) {
+    if (!isJmzqStatData(statData)) return { ok: false, reason: '当前对话未检测到《缄默之秋3.5》MVU 数据' };
+    const traitObj = statData['特质'];
+    if (!traitObj || !Array.isArray(traitObj['自定义']) || !traitObj['自定义'].includes(traitKey)) {
+        return { ok: false, reason: `角色卡未找到自定义异能/特质【${traitKey}】` };
+    }
+    const cleanName = traitKey.replace(/^\[[^\]]+\]/, '').trim() || traitKey;
+    statData['技能'] = statData['技能'] || {};
+    if (statData['技能'][cleanName] || statData['技能'][`${cleanName}·释放`] || statData['技能'][`${cleanName}·超频`]) {
+        return { ok: false, reason: `【${cleanName}】已有对应的主动战斗招式` };
+    }
+    if (sysState.exp < MVU_TRAIT_AWAKEN_COST) {
+        return { ok: false, reason: `通用经验值不足（需要 ${MVU_TRAIT_AWAKEN_COST}，当前 ${sysState.exp}）` };
+    }
+
+    const detail = traitObj['自定义详情']?.[traitKey] || {};
+    const pairs = parseAttrModPairs(detail['属性修正']);
+    const mainSp = pairs[0]?.key || 'L';
+    const tier = clamp(Math.floor(Number(sysState?.mvuTraitTiers?.[traitKey]) || 1), 1, 5);
+    const power = clamp(18 + tier * 8, 20, 65);
+    const shortSummary = String(detail['描述'] || '主动激发自身觉醒异能，对目标施加超凡压制或打击').split('\n')[0].slice(0, 80);
+
+    sysState.exp -= MVU_TRAIT_AWAKEN_COST;
+    statData['技能'][cleanName] = {
+        level: tier,
+        category: '战术招式',
+        type: '主动',
+        cost: '动作: 8体力',
+        tags: [
+            `关联属性: ${mainSp}`,
+            '单体(敌方)',
+            '有效距离: 近距(5)',
+            '核心功能: 控制',
+            `威力: ${power}`,
+            `衍生自:${traitKey}`,
+        ],
+        effects: {
+            [cleanName]: `[消耗: 动作: 8体力] [单体(敌方)] [有效距离: 近距(5)] 主动激发${traitKey}：${shortSummary}`,
+        },
+        desc: `【系统具现·异能战技】将自身固有特质${traitKey}编纂为可控的战斗主动招式，可在战斗行动选择器中直接释放。`,
+    };
+
+    const msg = `消耗 ${MVU_TRAIT_AWAKEN_COST} 通用经验，已将${traitKey}具现为主动战斗招式【${cleanName}】写入战斗选择器！`;
+    addLog(sysState, 'skill', msg);
+    pushPendingAction(sysState, `宿主掌控自身异能并具现为主动招式【${cleanName}】`);
+    return { ok: true, moveName: cleanName, cost: MVU_TRAIT_AWAKEN_COST, message: msg };
+}
+
+export function materializeSkillToMvu(statData, skill) {
+    if (!isJmzqStatData(statData) || !skill?.name) return { ok: false, reason: '无效的 MVU 状态或技能' };
+    statData['技能'] = statData['技能'] || {};
+    const sysLv = clamp(Math.floor(Number(skill.level) || 1), 1, 10);
+    const lv = mapSystemLvToMvuLv(sysLv);
+    const meta = MVU_SKILL_RANK_META[lv] || MVU_SKILL_RANK_META[1];
+
+    if (skill.category === 'passive') {
+        statData['技能'][skill.name] = {
+            level: lv,
+            category: '战斗技能',
+            type: '被动',
+            cost: '',
+            tags: [`系统阶位: Lv.${sysLv}/10`],
+            effects: {
+                '系统被动强化': `Lv.${lv}(${meta.rank}) 命中+${meta.hit}, 意图+${meta.intent} | ${skill.desc || '由万界至高系统灌输的被动精通。'}`,
+            },
+            desc: `【系统习得·${skill.rarity} Lv.${sysLv}/10】${skill.desc || ''}`,
+        };
+        return { ok: true, targetPath: `/技能/${skill.name}`, message: `被动技能【${skill.name}】(MVU Lv.${lv}·${meta.rank}) 已写入 MVU 技能栏！` };
+    }
+
+    // 主动技能 或 异能血统
+    const isAbility = skill.category === 'ability';
+    const power = clamp(16 + sysLv * 4, 20, 56);
+    statData['技能'][skill.name] = {
+        level: lv,
+        category: '战术招式',
+        type: '主动',
+        cost: isAbility ? '攻击: 10体力' : '攻击: 8体力',
+        tags: [
+            `关联属性: ${isAbility ? 'L' : 'S'}`,
+            '单体(敌方)',
+            `有效距离: ${isAbility ? '中距(14)' : '近距(3)'}`,
+            '核心功能: 伤害',
+            `威力: ${power}`,
+            `攻击: ${power}`,
+            '伤害类型: 系统超凡',
+        ],
+        effects: {
+            [skill.name]: `[消耗: 攻击: ${isAbility ? 10 : 8}体力] [单体(敌方)] [有效距离: ${isAbility ? '中距(14)' : '近距(3)'}] 威力${power} · ${skill.desc || '系统赋予的超凡主动战技'}`,
+        },
+        desc: `【系统${isAbility ? '异能' : '战技'}·${skill.rarity} Lv.${sysLv}/10】${skill.desc || ''}`,
+    };
+
+    if (isAbility) {
+        statData['特质'] = statData['特质'] || { 正面: [], 负面: [], 中性: [], 自定义: [], 自定义详情: {} };
+        const traitKey = `[系统异能]${skill.name}`;
+        if (!statData['特质']['自定义'].includes(traitKey)) {
+            statData['特质']['自定义'].push(traitKey);
+        }
+        const modL = clamp(1 + Math.floor(sysLv / 2), 1, 6);
+        const modP = clamp(1 + Math.floor(sysLv / 4), 1, 4);
+        statData['特质']['自定义详情'][traitKey] = {
+            描述: skill.desc || '宿主通过万界至高系统觉醒的超凡异能。',
+            属性修正: `L:${modL},P:${modP}`,
+            战斗常驻效果: `解锁主动异能招式【${skill.name}】(MVU Lv.${lv})`,
+        };
+    }
+
+    return { ok: true, targetPath: `/技能/${skill.name}`, message: `【${skill.name}】(MVU Lv.${lv}·威力${power}) 已写入 MVU 技能栏（可在战斗行动选择器中使用）！` };
+}
+
+export function materializeItemToMvu(statData, item, { qty = 1, forceBag = false, swapOccupiedEquip = false } = {}) {
+    if (!isJmzqStatData(statData) || !item?.name) return { ok: false, reason: '无效的 MVU 状态或物品' };
+    const quality = RARITY_TO_QUALITY[item.rarity] || '普通';
+    const origin = RARITY_TO_ORIGIN[item.rarity] || '原品民用';
+    const scale = RARITY_POWER_SCALE[item.rarity] || 1.0;
+    const cat = item.category || '基础补给';
+
+    // 1. 义体改造 -> 写入特质(自定义 + 属性修正) + 技能(主动模块)
+    if (cat === '义体改造') {
+        statData['特质'] = statData['特质'] || { 正面: [], 负面: [], 中性: [], 自定义: [], 自定义详情: {} };
+        const traitKey = `[系统义体]${item.name}`;
+        if (!statData['特质']['自定义'].includes(traitKey)) {
+            statData['特质']['自定义'].push(traitKey);
+        }
+        const modStr = formatSpecialModString(item.attrBonuses) || 'A:1,P:1';
+        statData['特质']['自定义详情'][traitKey] = {
+            描述: item.desc || '系统植入的军用/黑科技义体改造模块。',
+            属性修正: modStr,
+            战斗常驻效果: `义体模块【${item.name}】在线运行中（${modStr}）`,
+        };
+        statData['技能'] = statData['技能'] || {};
+        statData['技能'][`${item.name}·超频`] = {
+            level: clamp(Math.round(scale), 1, 5),
+            category: '战术招式',
+            type: '主动',
+            cost: '动作: 8体力',
+            tags: ['关联属性: A', '自身', '有效距离: 贴身(0)', '增益'],
+            effects: {
+                '义体超频激活': `[消耗: 动作: 8体力] [自身] [有效距离: 贴身(0)] 激活【${item.name}】超频模式：${item.desc}`,
+            },
+            desc: `【系统义体模块】${item.desc}`,
+        };
+        return { ok: true, targetPath: `/特质/自定义/${traitKey}`, message: `义体【${item.name}】已植入 MVU 特质栏并注册战斗超频招式！` };
+    }
+
+    // 2. 载具机甲 -> 写入 /载具/{name}
+    if (cat === '载具机甲') {
+        const vType = inferVehicleType(item.name, item.desc);
+        const maxDur = Math.round(650 * scale);
+        statData['载具'] = statData['载具'] || {};
+        statData['载具'][item.name] = {
+            type: vType,
+            name: item.name,
+            appearance: `【系统具现·${quality}】${item.desc}`,
+            durability_current: maxDur,
+            durability_max: maxDur,
+            condition: 100,
+            max_occupants: vType === '二轮载具' ? 2 : vType === '基地型载具' ? 6 : 4,
+            driver: '',
+            passengers: [],
+            status: '完好停放，随时可登车驾驶',
+            fuel: 100,
+            fuel_type: /电|脉冲|光/.test(item.name + item.desc) ? '电力' : '汽油',
+            mileage: 0,
+            '性能': {
+                '速度': Math.round(70 + 18 * scale),
+                '防御': Math.round(25 * scale),
+                '攻击': Math.round(18 * scale),
+                '载重': Math.round(180 * scale),
+                '描述': item.desc || '系统具现的高机动末日载具。',
+            },
+            location: statData['环境']?.location || '主角当前所在位置附近',
+            storage: {},
+            '配件': {},
+        };
+        return { ok: true, targetPath: `/载具/${item.name}`, message: `载具【${item.name}】已停放至当前位置并写入 MVU 载具栏！` };
+    }
+
+function inferArcBlueprintMaterials(targetName, targetCategory, desc, scale = 1) {
+    const text = `${targetName || ''} ${desc || ''}`;
+    const cat = String(targetCategory || '');
+    const mult = clamp(scale, 1, 3);
+    let genericCategory = '系统造物';
+    let materials;
+
+    if (cat === '载具机甲' || /车|摩托|机甲|坦克|艇|飞/.test(text)) {
+        genericCategory = '机动载具';
+        materials = [
+            { 材料: '普通金属', KG: Math.round(45 * mult * 10) / 10 },
+            { 材料: '特种金属', KG: Math.round(12 * mult * 10) / 10 },
+            { 材料: '橡胶', KG: 16 },
+            { 材料: '塑料', KG: 8 },
+            { 材料: '电子元件', KG: Math.round(2.5 * mult * 10) / 10 },
+            { 材料: '玻璃', KG: 4 },
+        ];
+    } else if (cat === '义体改造' || /义体|神经|植入|芯片|外骨骼/.test(text)) {
+        genericCategory = '义体组件';
+        materials = [
+            { 材料: '特种金属', KG: Math.round(1.5 * mult * 10) / 10 },
+            { 材料: '电子元件', KG: Math.round(1.0 * mult * 10) / 10 },
+            { 材料: '塑料', KG: 0.5 },
+            { 材料: '生物质', KG: 0.5 },
+        ];
+    } else if (/枪|步枪|手枪|霰弹|狙击|冲锋|火炮|电磁|脉冲|激光|弩/.test(text)) {
+        genericCategory = '热兵器·枪械';
+        materials = [
+            { 材料: '普通金属', KG: Math.round(1.8 * mult * 10) / 10 },
+            { 材料: '特种金属', KG: Math.round(1.0 * mult * 10) / 10 },
+            { 材料: '塑料', KG: 0.6 },
+            ...(/电磁|脉冲|激光|能量/.test(text) ? [{ 材料: '电子元件', KG: 0.8 }] : []),
+        ];
+    } else if (/刀|剑|刃|斧|矛|棍|锤|匕首/.test(text)) {
+        genericCategory = '冷兵器·近战';
+        materials = [
+            { 材料: '普通金属', KG: 1.5 },
+            { 材料: '特种金属', KG: Math.round(0.8 * mult * 10) / 10 },
+        ];
+    } else if (/甲|头盔|护|服|靴|背包|盾/.test(text)) {
+        genericCategory = '战术防具';
+        materials = [
+            { 材料: '布料', KG: 1.2 },
+            { 材料: '特种金属', KG: Math.round(1.2 * mult * 10) / 10 },
+            { 材料: '塑料', KG: 0.8 },
+        ];
+    } else if (cat === '装备配件' || /瞄具|消音|配件|模组|握把|弹匣/.test(text)) {
+        genericCategory = '装备配件';
+        materials = [
+            { 材料: '普通金属', KG: 0.4 },
+            { 材料: '塑料', KG: 0.2 },
+            { 材料: '电子元件', KG: 0.2 },
+        ];
+    } else if (/药|剂|针|水|食|补给/.test(text)) {
+        genericCategory = '医疗补给';
+        materials = [
+            { 材料: '生物质', KG: 0.5 },
+            { 材料: '水', KG: 0.3 },
+            { 材料: '塑料', KG: 0.1 },
+        ];
+    } else {
+        materials = [
+            { 材料: '普通金属', KG: 1.5 },
+            { 材料: '特种金属', KG: 0.8 },
+            { 材料: '电子元件', KG: 0.4 },
+        ];
+    }
+
+    const totalKg = Math.round(materials.reduce((s, m) => s + m.KG, 0) * 100) / 100;
+    return { genericCategory, materials, totalKg };
+}
+
+    // 3. 制造图纸 -> 同时写入 /可制造/产物/{targetName}（生产工作台）与 /图谱库/{targetName}（质形重构异能制造）
+    if (cat === '制造图纸') {
+        const spec = item.blueprintSpec || {};
+        const targetName = spec.targetName || item.name.replace(/(制造)?(图纸|蓝图|设计图|配方)$/g, '').trim() || `${item.name}·成品`;
+        const isVeh = spec.targetCategory === '载具机甲';
+        const arcMeta = inferArcBlueprintMaterials(targetName, spec.targetCategory, item.desc, scale);
+
+        statData['可制造'] = statData['可制造'] || { '科技树进度': 0, '科技树': {}, '产物': {}, '预审配方': {} };
+        statData['可制造']['产物'] = statData['可制造']['产物'] || {};
+        statData['可制造']['产物'][targetName] = {
+            '分级': clamp(Math.round(scale), 1, 5),
+            '材料': [{ '类别': '工具零件', '最低品质': null, '来源要求': '民用/军用混合材料', '数量': 2 }],
+            '所需科技': [],
+            '所需技能': {},
+            '所需工具': ['基础工具组'],
+            '前置建筑': '',
+            '前置建筑等级': 1,
+            '消耗方式': '物品',
+            '耗时分钟': 30,
+            '体力消耗': 8,
+            '产出类型': isVeh ? '载具' : '物品',
+            '产出类别': isVeh ? '载具' : '工具零件',
+            '产出品质': quality,
+            '产出名称': targetName,
+            '产出数量': 1,
+            '描述': `【系统图纸】${item.desc}`,
+            '产出描述': item.desc,
+            '配方提示': '来自万界至高系统的制造蓝图',
+            '重量': arcMeta.totalKg,
+        };
+
+        const hasArcPower = Boolean(
+            statData['扩展内容']?.['质形重构']
+            || statData['图谱库']
+            || statData['金手指']?.['已觉醒'],
+        );
+        if (hasArcPower) {
+            statData['图谱库'] = statData['图谱库'] || {};
+            statData['图谱库'][targetName] = {
+                '通用品类': arcMeta.genericCategory,
+                '材料': arcMeta.materials,
+                '产出属性': `${arcMeta.genericCategory}｜${quality}品质｜${arcMeta.totalKg}KG｜完整度100｜${item.desc || '系统图纸收录'}`,
+                '来源': '图纸收录',
+                '品质': quality,
+                '产出数量': 1,
+                '获得时间': statData['环境']?.['时间'] || '系统研读',
+            };
+            return {
+                ok: true,
+                targetPath: `/可制造/产物/${targetName} & /图谱库/${targetName}`,
+                message: `制造配方【${targetName}】已同时收录至 MVU 生产工作台（/可制造/产物）与质形重构异能图谱库（/图谱库）！`,
+            };
+        }
+
+        return { ok: true, targetPath: `/可制造/产物/${targetName}`, message: `制造配方【${targetName}】已收录至 MVU /可制造/产物！` };
+    }
+
+    // 4. 装备配件 -> 车载配件写入 /物品/载具配件；枪械配件尝试 MVU 改装烘焙进主手武器
+    if (cat === '装备配件') {
+        const isVehiclePart = /车载|引擎|轮胎|装甲|防撞|挂架|货厢|履带|航电/.test(item.name + item.desc);
+        if (isVehiclePart) {
+            const pType = inferVehiclePartType(item.name, item.desc);
+            const maxD = Math.round(180 * scale);
+            statData['物品']['载具配件'] = statData['物品']['载具配件'] || {};
+            statData['物品']['载具配件'][item.name] = {
+                name: item.name,
+                emoji: '🔩',
+                count: 1,
+                category: '载具配件',
+                type: pType,
+                compatible: ['民用汽车', '商用车辆', '二轮载具', '重装载具', '基地型载具'],
+                quality,
+                effect: item.desc || '强化载具特定性能',
+                durability_current: maxD,
+                durability_max: maxD,
+                condition: 100,
+                weight: 5,
+                tags: ['车体改装'],
+                effects: {},
+                detail: `【系统具现·${quality}】${item.desc}`,
+                stats: { '速度': pType === '引擎' ? 15 : 0, '防御': pType === '装甲' ? 15 : 0, '攻击': 0, '载重': pType === '后备箱' ? 80 : 0 },
+            };
+            return { ok: true, targetPath: `/物品/载具配件/${item.name}`, message: `车载配件【${item.name}】已存入 MVU /物品/载具配件！` };
+        }
+
+        const mainHand = statData['装备']?.['主手'] || {};
+        const mainWeaponKey = Object.keys(mainHand)[0];
+        if (mainWeaponKey && mainHand[mainWeaponKey]) {
+            const wp = mainHand[mainWeaponKey];
+            wp.tags = Array.isArray(wp.tags) ? wp.tags : [];
+            const modTag = `改装: ${item.name}`;
+            if (!wp.tags.includes(modTag)) wp.tags.push(modTag);
+            if (/消音|抑制/.test(item.name)) {
+                wp.tags = wp.tags.filter((t) => !/^噪音\s*[:：]/.test(t));
+                wp.tags.push('噪音: 低(消音)');
+            } else if (/瞄具|红点|全息|倍镜|握把/.test(item.name)) {
+                wp.tags.push('命中修正: +2');
+            }
+            wp.detail = `${wp.detail || ''} [已加装系统配件: ${item.name}]`.trim();
+            return { ok: true, targetPath: `/装备/主手/${mainWeaponKey}`, message: `配件【${item.name}】已按 MVU 改装烘焙法加装至主手武器【${mainWeaponKey}】！` };
+        }
+
+        statData['物品'][item.name] = {
+            emoji: '🔧',
+            count: qty,
+            quality,
+            origin,
+            weight: 0.4,
+            condition: 100,
+            category: '工具零件',
+            slot: '',
+            cumbersomeness: 0,
+            cumbersomeness_offset: 0,
+            carry_bonus: 0,
+            tags: ['武器配件'],
+            effects: {},
+            detail: `【系统具现·${quality}】${item.desc}`,
+        };
+        return { ok: true, targetPath: `/物品/${item.name}`, message: `配件【${item.name}】已存入 MVU 背包！` };
+    }
+
+    // 5. 武器防具 -> 严格按热兵器 / 冷兵器 / 防具携行具生成并自动穿戴或入包
+    if (cat === '武器防具') {
+        const { kind, slot } = inferWeaponSlotAndKind(item.name, item.desc);
+        statData['装备'][slot] = statData['装备'][slot] || {};
+        const slotEmpty = Object.keys(statData['装备'][slot]).length === 0;
+
+        let obj;
+        if (kind === 'firearm') {
+            const caliber = inferCaliber(item.name, item.desc);
+            const atk = Math.round(28 * scale);
+            const mag = caliber === '12号霰弹' ? 8 : caliber === '.338狙击弹' ? 5 : 30;
+            obj = {
+                emoji: '🔫',
+                count: 1,
+                quality,
+                origin,
+                weight: slot === '副手' ? 1.1 : 3.2,
+                condition: 100,
+                category: '武器弹药',
+                slot,
+                cumbersomeness: slot === '副手' ? 1 : 2.5,
+                cumbersomeness_offset: 0,
+                carry_bonus: 0,
+                ammo_current: mag,
+                ammo_max: mag,
+                ammo_caliber: caliber,
+                tags: [
+                    '武器', '热兵器',
+                    ...(slot === '主手' ? ['长枪'] : []),
+                    `攻击: ${atk}`,
+                    '关联属性: P',
+                    '伤害类型: 弹道物理',
+                    `穿透: ${Math.round(15 * scale)}%`,
+                    `有效距离: ${slot === '副手' ? '中近距(12)' : '中远程(24)'}`,
+                    `口径: ${caliber}`,
+                    `弹容: ${mag}`,
+                    /消音/.test(item.name + item.desc) ? '噪音: 低(消音)' : '噪音: 高',
+                ],
+                effects: {
+                    '精准射击': `[消耗: 攻击: 5体力, 2发弹药] [单体(敌方)] [有效距离: ${slot === '副手' ? '中近距(12)' : '中远程(24)'}] 稳定瞄准后射击，精准打击目标要害`,
+                },
+                detail: `【系统具现·${quality}】${item.desc}`,
+            };
+            // 赠送配套弹药入背包，防止刚具现没子弹
+            statData['物品'][caliber] = statData['物品'][caliber] || {
+                emoji: '🧨',
+                count: 0,
+                quality: '精良',
+                origin: '原品军用',
+                weight: 0.015,
+                condition: 100,
+                category: '武器弹药',
+                slot: '',
+                cumbersomeness: 0,
+                cumbersomeness_offset: 0,
+                carry_bonus: 0,
+                tags: ['弹药', `口径: ${caliber}`],
+                effects: {},
+                detail: `系统随枪配发的 ${caliber}。`,
+            };
+            statData['物品'][caliber].count += mag * 2;
+        } else if (kind === 'melee') {
+            const atk = Math.round(22 * scale);
+            obj = {
+                emoji: '🗡️',
+                count: 1,
+                quality,
+                origin,
+                weight: 1.4,
+                condition: 100,
+                category: '武器弹药',
+                slot,
+                cumbersomeness: 1.5,
+                cumbersomeness_offset: 0,
+                carry_bonus: 0,
+                tags: [
+                    '武器', '冷兵器',
+                    `攻击: ${atk}`,
+                    '关联属性: S',
+                    '伤害类型: 斩击',
+                    '有效距离: 贴身(1)',
+                    '噪音: 无声',
+                ],
+                effects: {
+                    '凌厉斩击': '[消耗: 攻击: 6体力] [单体(敌方)] [有效距离: 贴身(1)] 挥动系统神兵发动高速劈砍，附带破甲撕裂',
+                },
+                detail: `【系统具现·${quality}】${item.desc}`,
+            };
+        } else {
+            const isStorage = /储物|空间|背包/.test(item.name + item.desc);
+            const carryBonus = isStorage ? Math.round(35 * scale) : 0;
+            obj = {
+                emoji: isStorage ? '💍' : '🛡️',
+                count: 1,
+                quality,
+                origin,
+                weight: isStorage ? 0.1 : 2.2,
+                condition: 100,
+                category: '护甲衣物',
+                slot,
+                cumbersomeness: isStorage ? 0 : 1.5,
+                cumbersomeness_offset: isStorage ? 1.5 : 0,
+                carry_bonus: carryBonus,
+                tags: [
+                    '防具',
+                    ...(isStorage ? ['携行具', `负重扩容: +${carryBonus}`] : []),
+                    `防御: ${Math.round(8 * scale)}`,
+                    `累赘度: ${isStorage ? 0 : 1.5}`,
+                    `防刺防咬: ${clamp(Math.round(25 * scale), 15, 90)}%`,
+                    `感染阻断: ${clamp(Math.round(20 * scale), 10, 85)}%`,
+                ],
+                effects: {
+                    '系统防护': item.desc || '提供末世全方位防护或空间携行扩容。',
+                },
+                detail: `【系统具现·${quality}】${item.desc}`,
+            };
+        }
+
+        if (forceBag) {
+            const existingBag = statData['物品'][item.name];
+            if (existingBag && typeof existingBag === 'object' && existingBag.category === obj.category) {
+                existingBag.count = (Number(existingBag.count) || 1) + qty;
+            } else {
+                obj.count = qty;
+                statData['物品'][item.name] = obj;
+            }
+            return { ok: true, targetPath: `/物品/${item.name}`, message: `【${item.name}】×${qty} 已移入终端背包（/物品）！` };
+        }
+
+        if (slotEmpty) {
+            statData['装备'][slot][item.name] = obj;
+            return { ok: true, targetPath: `/装备/${slot}/${item.name}`, message: `【${item.name}】已直接穿戴至 MVU /装备/${slot}！` };
+        }
+        if (swapOccupiedEquip) {
+            for (const oldKey of Object.keys(statData['装备'][slot])) {
+                const oldObj = statData['装备'][slot][oldKey];
+                if (oldObj) {
+                    statData['物品'][oldKey] = oldObj;
+                }
+                delete statData['装备'][slot][oldKey];
+            }
+            statData['装备'][slot][item.name] = obj;
+            return { ok: true, targetPath: `/装备/${slot}/${item.name}`, message: `【${item.name}】已穿戴至 /装备/${slot}（原槽位旧装备已退回终端背包）！` };
+        }
+        statData['物品'][item.name] = obj;
+        return { ok: true, targetPath: `/物品/${item.name}`, message: `【${item.name}】已存入 MVU 背包（${slot}槽位已有装备）。` };
+    }
+
+    // 6. 主动/被动/异能技能书（如果直接同步道具本身）
+    if (cat === '主动技能' || cat === '被动技能' || cat === '异能血统') {
+        const skCat = cat === '被动技能' ? 'passive' : cat === '异能血统' ? 'ability' : 'active';
+        return materializeSkillToMvu(statData, {
+            name: item.effect?.skillName || item.name,
+            category: skCat,
+            rarity: item.rarity,
+            level: 1,
+            desc: item.desc,
+        });
+    }
+
+    // 7. 基础补给 / 材料奇物 / 从者构装 -> 存入 /物品
+    const isMed = /药|血|剂|针|恢复|治疗|稳定|露|丹/.test(item.name + item.desc);
+    const isFood = /口粮|水|饼干|食物|罐头/.test(item.name + item.desc);
+    const mvuCategory = cat === '材料奇物'
+        ? '工具零件'
+        : isMed
+            ? '医疗药品'
+            : isFood
+                ? '食物与水'
+                : '其他杂物';
+
+    const existingItem = statData['物品'][item.name];
+    if (existingItem && typeof existingItem === 'object' && existingItem.category === mvuCategory) {
+        existingItem.count = (Number(existingItem.count) || 1) + qty;
+        return { ok: true, targetPath: `/物品/${item.name}`, message: `【${item.name}】×${qty} 已合并存入 MVU 背包（现有 ${existingItem.count} 件）！` };
+    }
+
+    statData['物品'][item.name] = {
+        emoji: isMed ? '💉' : isFood ? '🥫' : cat === '材料奇物' ? '⚙️' : '📦',
+        count: qty,
+        quality,
+        origin,
+        weight: 0.3,
+        condition: 100,
+        category: mvuCategory,
+        slot: '',
+        cumbersomeness: 0,
+        cumbersomeness_offset: 0,
+        carry_bonus: 0,
+        tags: cat === '材料奇物' ? ['材料来源: 军用'] : [mvuCategory === '医疗药品' ? '医疗' : '消耗品', '自身', '有效距离: 贴身(0)'],
+        effects: mvuCategory === '医疗药品' || mvuCategory === '食物与水'
+            ? { '快速使用': `[消耗: 动作: 1件] [自身] [有效距离: 贴身(0)] ${item.desc}` }
+            : { '物品说明': item.desc },
+        detail: `【系统具现·${quality}】${item.desc}`,
+    };
+    return { ok: true, targetPath: `/物品/${item.name}`, message: `【${item.name}】已存入 MVU 背包（/物品）！` };
+}
+
+// ==================== 系统背包转移至终端装备栏 / 背包栏 ====================
+
+export function transferItemToMvu(statData, sysState, itemId, { target = 'auto', qty = null } = {}) {
+    if (!isJmzqStatData(statData)) return { ok: false, reason: '当前对话未检测到《缄默之秋3.5》MVU 数据' };
+    const idx = (sysState.inventory || []).findIndex((it) => it.id === itemId);
+    if (idx === -1) return { ok: false, reason: '系统背包中不存在该物品' };
+    const item = sysState.inventory[idx];
+    const moveQty = qty == null ? Math.max(1, Number(item.count) || 1) : clamp(Math.floor(Number(qty) || 1), 1, item.count || 1);
+
+    const equipCats = ['武器防具', '装备配件', '义体改造', '载具机甲', '制造图纸', '主动技能', '被动技能', '异能血统'];
+    const resolvedTarget = target === 'auto'
+        ? (equipCats.includes(item.category) ? 'equip' : 'bag')
+        : target;
+
+    const res = materializeItemToMvu(statData, item, {
+        qty: moveQty,
+        forceBag: resolvedTarget === 'bag',
+        swapOccupiedEquip: resolvedTarget === 'equip',
+    });
+    if (!res.ok) return res;
+
+    item.count = (Number(item.count) || 1) - moveQty;
+    if (item.count <= 0) {
+        sysState.inventory.splice(idx, 1);
+    }
+
+    const msg = `已将系统背包的【${item.name}】×${moveQty} 转移至终端（${res.targetPath}）！`;
+    addLog(sysState, 'item', msg);
+    pushPendingAction(sysState, `宿主将系统造物【${item.name}】×${moveQty} 转移到了随身终端装备/背包中`);
+    return { ok: true, targetPath: res.targetPath, movedQty: moveQty, message: msg };
+}
+
+export function transferAllBagItemsToMvu(statData, sysState) {
+    if (!isJmzqStatData(statData)) return { ok: false, reason: '当前对话未检测到《缄默之秋3.5》MVU 数据' };
+    const list = [...(sysState.inventory || [])];
+    if (list.length === 0) return { ok: false, reason: '系统背包当前为空' };
+
+    let movedCount = 0;
+    for (const item of list) {
+        if (item.category === '制造图纸' || ['主动技能', '被动技能', '异能血统'].includes(item.category)) continue;
+        const r = transferItemToMvu(statData, sysState, item.id, { target: 'bag' });
+        if (r.ok) movedCount += 1;
+    }
+    if (movedCount === 0) {
+        return { ok: false, reason: '没有可直接移入终端背包的物资或装备（图纸/技能书请先研读学习）' };
+    }
+    return { ok: true, movedCount, message: `已将 ${movedCount} 项系统背包物品一键转移至末世生存终端背包！` };
+}
+
+// ==================== 扩展异能：质形重构（分解异能）联动 ====================
+
+export function awakenMatterReconstructMove(statData, sysState) {
+    if (!isJmzqStatData(statData)) return { ok: false, reason: '当前对话未检测到《缄默之秋3.5》MVU 数据' };
+    const mrEnabled = Boolean(statData['扩展内容']?.['质形重构'] || statData['金手指']?.['已觉醒'] || statData['亚空间'] || statData['图谱库']);
+    if (!mrEnabled) return { ok: false, reason: '当前存档未启用【质形重构】扩展异能' };
+
+    statData['技能'] = statData['技能'] || {};
+    const moveName = '质形重构·瞬息解构';
+    if (statData['技能'][moveName] || statData['技能']['质形重构']) {
+        return { ok: false, reason: '【质形重构】战斗主动招式已存在' };
+    }
+    if (sysState.exp < MVU_TRAIT_AWAKEN_COST) {
+        return { ok: false, reason: `通用经验值不足（需要 ${MVU_TRAIT_AWAKEN_COST}，当前 ${sysState.exp}）` };
+    }
+
+    const mrKey = '[扩展异能]质形重构';
+    const tier = clamp(Math.floor(Number(sysState?.mvuTraitTiers?.[mrKey]) || 1), 1, 5);
+    const power = clamp(18 + tier * 8, 20, 65);
+    sysState.exp -= MVU_TRAIT_AWAKEN_COST;
+
+    statData['技能'][moveName] = {
+        level: tier,
+        category: '战术招式',
+        type: '主动',
+        cost: '动作: 8体力',
+        tags: [
+            '关联属性: I',
+            '单体(敌方)',
+            '有效距离: 贴身(1)',
+            '核心功能: 伤害',
+            `威力: ${power}`,
+            `衍生自:${mrKey}`,
+        ],
+        effects: {
+            [moveName]: `[消耗: 动作: 8体力] [单体(敌方)] [有效距离: 贴身(1)] 威力${power} · 以质形重构原子解构力场撕裂目标护甲、门锁或死物屏障，战后可直接回收概念材料`,
+        },
+        desc: '【扩展异能·战技化】将自身独有的质形重构分解异能压缩为贴身瞬息解构冲击，可在《末日战斗行动选择器》直接释放。',
+    };
+
+    const msg = `消耗 ${MVU_TRAIT_AWAKEN_COST} 通用经验，【质形重构】已具现为主动战斗招式【${moveName}】！`;
+    addLog(sysState, 'skill', msg);
+    pushPendingAction(sysState, `宿主将【质形重构】异能编纂为主动战技【${moveName}】`);
+    return { ok: true, moveName, cost: MVU_TRAIT_AWAKEN_COST, message: msg };
+}
+
+export function upgradeMatterReconstruct(statData, sysState) {
+    if (!isJmzqStatData(statData)) return { ok: false, reason: '当前对话未检测到《缄默之秋3.5》MVU 数据' };
+    const mrEnabled = Boolean(statData['扩展内容']?.['质形重构'] || statData['金手指']?.['已觉醒'] || statData['亚空间'] || statData['图谱库']);
+    if (!mrEnabled) return { ok: false, reason: '当前存档未启用【质形重构】扩展异能' };
+
+    const mrKey = '[扩展异能]质形重构';
+    sysState.mvuTraitTiers = sysState.mvuTraitTiers && typeof sysState.mvuTraitTiers === 'object' ? sysState.mvuTraitTiers : {};
+    const curTier = clamp(Math.floor(Number(sysState.mvuTraitTiers[mrKey]) || 1), 1, 5);
+    if (curTier >= 5) return { ok: false, reason: '【质形重构】已进化至圆满 V 阶' };
+
+    const cost = getMvuTraitUpgradeCost(curTier);
+    if (sysState.exp < cost) {
+        return { ok: false, reason: `通用经验值不足（需要 ${cost}，当前 ${sysState.exp}）` };
+    }
+
+    sysState.exp -= cost;
+    const newTier = curTier + 1;
+    sysState.mvuTraitTiers[mrKey] = newTier;
+
+    statData['特质'] = statData['特质'] || { 正面: [], 负面: [], 中性: [], 自定义: [], 自定义详情: {} };
+    statData['特质']['自定义'] = Array.isArray(statData['特质']['自定义']) ? statData['特质']['自定义'] : [];
+    statData['特质']['自定义详情'] = statData['特质']['自定义详情'] || {};
+    if (!statData['特质']['自定义'].includes(mrKey)) {
+        statData['特质']['自定义'].push(mrKey);
+    }
+    const attrMod = `I:${Math.min(6, newTier)},P:${Math.min(4, Math.ceil(newTier / 2))}`;
+    statData['特质']['自定义详情'][mrKey] = {
+        描述: `【系统进化·${newTier}阶】质形重构原子拆解速率、精细度与亚空间重构控制力大幅跃升（属性修正 ${attrMod}）。`,
+        属性修正: attrMod,
+        战斗常驻效果: `[系统进化·${newTier}阶] 质形重构分解/制造耗时降低、战时解构力场出力提升`,
+    };
+
+    const move = statData['技能']?.['质形重构·瞬息解构'];
+    if (move) {
+        const newPower = clamp(18 + newTier * 8, 20, 65);
+        move.level = newTier;
+        move.tags = upsertTagPrefix(move.tags, '威力: ', newPower);
+        move.tags = upsertTagPrefix(move.tags, '攻击: ', newPower);
+    }
+
+    const msg = `消耗 ${cost} 通用经验，扩展异能【质形重构】进化至 ${newTier} 阶（${attrMod}）！`;
+    addLog(sysState, 'skill', msg);
+    pushPendingAction(sysState, `宿主消耗 ${cost} 通用经验将【质形重构】异能进化至 ${newTier} 阶`);
+    return { ok: true, newTier, attrMod, cost, message: msg };
+}
+
+// ==================== 反向联动：变量 AI 任务/成就进度双向同步 ====================
+
+function isMvuProgressDone(progStr) {
+    const s = String(progStr || '').trim();
+    if (!s) return false;
+    if (/已完成|已达成|100%|完成/i.test(s)) return true;
+    const ratio = s.match(/(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)/);
+    if (ratio && Number(ratio[2]) > 0) {
+        return Number(ratio[1]) >= Number(ratio[2]);
+    }
+    return false;
+}
+
+export function syncQuestsAndAchievementsToMvu(statData, sysState) {
+    if (!isJmzqStatData(statData)) return false;
+    const bucket = statData['万界系统进度'] && typeof statData['万界系统进度'] === 'object'
+        ? statData['万界系统进度']
+        : {};
+    const qMap = bucket['任务进度'] && typeof bucket['任务进度'] === 'object' ? { ...bucket['任务进度'] } : {};
+    const aMap = bucket['成就进度'] && typeof bucket['成就进度'] === 'object' ? { ...bucket['成就进度'] } : {};
+
+    const activeQuests = (sysState.quests || []).filter((q) => q.status === 'active');
+    const activeNames = new Set(activeQuests.map((q) => q.name));
+    for (const k of Object.keys(qMap)) {
+        if (!activeNames.has(k)) delete qMap[k];
+    }
+    for (const q of activeQuests) {
+        const prev = qMap[q.name] || {};
+        qMap[q.name] = {
+            类型: q.type,
+            目标: q.desc,
+            进度: prev['进度'] || q.progressText || '0/1',
+            状态: prev['状态'] || '进行中',
+            说明: prev['说明'] || q.progressNote || '',
+        };
+    }
+
+    const pendingAch = (sysState.achievements || []).filter((a) => !a.unlocked && !a.autoRule);
+    const pendingAchNames = new Set(pendingAch.map((a) => a.name));
+    for (const k of Object.keys(aMap)) {
+        if (!pendingAchNames.has(k)) delete aMap[k];
+    }
+    for (const a of pendingAch) {
+        const prev = aMap[a.name] || {};
+        aMap[a.name] = {
+            条件: a.conditionText,
+            进度: prev['进度'] || a.progressText || '0/1',
+            已达成: Boolean(prev['已达成']),
+            说明: prev['说明'] || a.progressNote || '',
+        };
+    }
+
+    statData['万界系统进度'] = {
+        任务进度: qMap,
+        成就进度: aMap,
+    };
+    return true;
+}
+
+export function syncMvuCompletedTasks(statData, sysState) {
+    if (!isJmzqStatData(statData)) return [];
+    sysState.mvuSyncedTasks = Array.isArray(sysState.mvuSyncedTasks) ? sysState.mvuSyncedTasks : [];
+    const tasks = Array.isArray(statData['任务队列']) ? statData['任务队列'] : [];
+    const newlyRewarded = [];
+
+    for (const t of tasks) {
+        if (!t || t['状态'] !== '已完成') continue;
+        const key = String(t['目标'] || '').trim();
+        if (!key || sysState.mvuSyncedTasks.includes(key)) continue;
+
+        sysState.mvuSyncedTasks.push(key);
+        const expReward = 150;
+        const ptReward = 120;
+        sysState.exp += expReward;
+        sysState.points += ptReward;
+        const note = `完成《缄默之秋》营地/剧情任务【${key}】，联动奖励：通用经验 +${expReward}，通用点 +${ptReward}！`;
+        addLog(sysState, 'quest', note);
+        newlyRewarded.push({ target: key, exp: expReward, points: ptReward, text: note });
+    }
+
+    if (newlyRewarded.length > 0) {
+        checkAutoAchievements(sysState);
+    }
+    return newlyRewarded;
+}
+
+export function syncMvuVariableProgress(statData, sysState) {
+    if (!isJmzqStatData(statData)) return [];
+    const notifications = [...syncMvuCompletedTasks(statData, sysState)];
+
+    const bucket = statData['万界系统进度'];
+    if (bucket && typeof bucket === 'object') {
+        const qMap = bucket['任务进度'] || {};
+        for (const [qName, entry] of Object.entries(qMap)) {
+            if (!entry || typeof entry !== 'object') continue;
+            const quest = (sysState.quests || []).find((q) => q.name === qName && q.status === 'active');
+            if (!quest) continue;
+            const prog = String(entry['进度'] ?? '').trim();
+            const status = String(entry['状态'] ?? '').trim();
+            const noteStr = String(entry['说明'] ?? '').trim();
+            if (prog) quest.progressText = prog;
+            if (noteStr) quest.progressNote = noteStr;
+
+            if (status === '已完成' || isMvuProgressDone(prog)) {
+                const res = applySystemTags(sysState, `[SYS:QUEST_DONE|名称=${qName}]`, `mvu_qdone_${qName}`);
+                notifications.push(...res.notifications);
+            } else if (status === '已失败' || status === '已取消') {
+                const res = applySystemTags(sysState, `[SYS:QUEST_FAIL|名称=${qName}]`, `mvu_qfail_${qName}`);
+                notifications.push(...res.notifications);
+            }
+        }
+
+        const aMap = bucket['成就进度'] || {};
+        for (const [aName, entry] of Object.entries(aMap)) {
+            if (!entry || typeof entry !== 'object') continue;
+            const ach = (sysState.achievements || []).find((a) => a.name === aName && !a.unlocked);
+            if (!ach) continue;
+            const prog = String(entry['进度'] ?? '').trim();
+            const done = entry['已达成'] === true || String(entry['已达成']).toLowerCase() === 'true' || isMvuProgressDone(prog);
+            const noteStr = String(entry['说明'] ?? '').trim();
+            if (prog) ach.progressText = prog;
+            if (noteStr) ach.progressNote = noteStr;
+
+            if (done) {
+                const res = applySystemTags(sysState, `[SYS:ACH_UNLOCK|名称=${aName}]`, `mvu_adone_${aName}`);
+                notifications.push(...res.notifications);
+            }
+        }
+    }
+
+    syncQuestsAndAchievementsToMvu(statData, sysState);
+    return notifications;
+}

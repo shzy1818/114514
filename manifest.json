@@ -1,0 +1,12 @@
+{
+  "display_name": "万界至高系统 (玩家外挂)",
+  "loading_order": 12,
+  "requires": [],
+  "optional": [],
+  "js": "index.js",
+  "css": "style.css",
+  "author": "shzy1818",
+  "version": "1.2.0",
+  "homePage": "https://github.com/shzy1818/114514",
+  "auto_update": true
+}
