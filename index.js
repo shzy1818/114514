@@ -1571,15 +1571,16 @@ async function handleModalClick(e) {
                 showToast('副API未返回有效的技能推演标签（已保护经验未扣除），请重试。', '【解析提示】');
                 break;
             }
-            state.exp -= SUBAPI_SKILL_DEDUCE_COST;
-            const applyRes = applySystemTags(state, skillTags[0].raw, `subskill_${uid()}`);
+            const liveState = getState();
+            liveState.exp -= SUBAPI_SKILL_DEDUCE_COST;
+            const applyRes = applySystemTags(liveState, skillTags[0].raw, `subskill_${uid()}`);
             if (applyRes.applied) {
-                const lastSk = state.skills[state.skills.length - 1];
+                const lastSk = liveState.skills[liveState.skills.length - 1];
                 if (lastSk) await tryAutoSyncSkillToMvu(lastSk);
                 applyRes.notifications.forEach((n) => showToast(n.text, '【技能推演成功！】'));
                 needSave = true;
             } else {
-                state.exp += SUBAPI_SKILL_DEDUCE_COST;
+                liveState.exp += SUBAPI_SKILL_DEDUCE_COST;
                 showToast('技能应用失败，已退还经验。', '【系统提示】');
             }
             break;
@@ -1668,7 +1669,8 @@ async function handleModalClick(e) {
                 break;
             }
             const forgedItems = parseSubApiItemsPayload(res.text);
-            const commitRes = commitSubApiGacha(state, rollPreview, forgedItems);
+            const liveState = getState();
+            const commitRes = commitSubApiGacha(liveState, rollPreview, forgedItems);
             if (commitRes.ok) {
                 lastGachaResults = commitRes.results;
                 showToast(commitRes.message, '【幸运轮盘！】');
@@ -1836,12 +1838,13 @@ async function handleModalClick(e) {
                 showToast(`副API生成任务失败：${res.error}`, '【副API错误】');
                 break;
             }
-            const applyRes = applySystemTags(state, res.text, `subquest_${uid()}`);
+            const liveState = getState();
+            const applyRes = applySystemTags(liveState, res.text, `subquest_${uid()}`);
             if (applyRes.applied) {
                 const ctx = getSTContext();
                 const rec = findLatestMvuRecord(ctx);
                 if (rec?.bundle?.stat_data) {
-                    syncQuestsAndAchievementsToMvu(rec.bundle.stat_data, state);
+                    syncQuestsAndAchievementsToMvu(rec.bundle.stat_data, liveState);
                     await commitMvuRecord(rec, ctx);
                 }
                 applyRes.notifications.forEach((n) => showToast(n.text, '【叮！新任务】'));
@@ -1869,12 +1872,13 @@ async function handleModalClick(e) {
                 showToast(`副API生成成就失败：${res.error}`, '【副API错误】');
                 break;
             }
-            const applyRes = applySystemTags(state, res.text, `subach_${uid()}`);
+            const liveState = getState();
+            const applyRes = applySystemTags(liveState, res.text, `subach_${uid()}`);
             if (applyRes.applied) {
                 const ctx = getSTContext();
                 const rec = findLatestMvuRecord(ctx);
                 if (rec?.bundle?.stat_data) {
-                    syncQuestsAndAchievementsToMvu(rec.bundle.stat_data, state);
+                    syncQuestsAndAchievementsToMvu(rec.bundle.stat_data, liveState);
                     await commitMvuRecord(rec, ctx);
                 }
                 applyRes.notifications.forEach((n) => showToast(n.text, '【叮！新专属成就】'));
@@ -1929,7 +1933,8 @@ async function handleModalClick(e) {
                 break;
             }
             const parsedItems = parseSubApiItemsPayload(res.text);
-            const added = addGeneratedShopItems(state, parsedItems, { replaceUnpinned: true });
+            const liveState = getState();
+            const added = addGeneratedShopItems(liveState, parsedItems, { replaceUnpinned: true });
             if (added.length > 0) {
                 activeShopCategory = '全部';
                 shopSearchStatus = { ok: true, message: `已成功生成 ${added.length} 件商品（耗时 ${res.latencyMs}ms）。` };

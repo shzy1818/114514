@@ -363,32 +363,40 @@ export function createDefaultState(hostName = '宿主') {
 export function ensureState(raw, hostName = '宿主') {
     const base = createDefaultState(hostName);
     if (!raw || typeof raw !== 'object') return base;
-    const state = {
-        ...base,
-        ...raw,
-        attributes: { ...base.attributes, ...(raw.attributes || {}) },
-        skills: Array.isArray(raw.skills) ? raw.skills : [],
-        quests: Array.isArray(raw.quests) ? raw.quests : [],
-        achievements: Array.isArray(raw.achievements) && raw.achievements.length > 0
-            ? raw.achievements
-            : base.achievements,
-        inventory: Array.isArray(raw.inventory) ? raw.inventory : [],
-        blueprints: Array.isArray(raw.blueprints) ? raw.blueprints : [],
-        customShopItems: Array.isArray(raw.customShopItems) ? raw.customShopItems : [],
-        shopPurchaseCounts: raw.shopPurchaseCounts && typeof raw.shopPurchaseCounts === 'object' ? raw.shopPurchaseCounts : {},
-        pendingActions: Array.isArray(raw.pendingActions) ? raw.pendingActions : [],
-        logs: Array.isArray(raw.logs) ? raw.logs : base.logs,
-        processedSignatures: Array.isArray(raw.processedSignatures) ? raw.processedSignatures : [],
-        snapshots: raw.snapshots && typeof raw.snapshots === 'object' ? raw.snapshots : {},
-        mvuSyncedTasks: Array.isArray(raw.mvuSyncedTasks) ? raw.mvuSyncedTasks : [],
-        mvuTraitTiers: raw.mvuTraitTiers && typeof raw.mvuTraitTiers === 'object' ? raw.mvuTraitTiers : {},
-        mvuMaxSkillLv: Number(raw.mvuMaxSkillLv) || 0,
-        titles: Array.isArray(raw.titles) && raw.titles.length > 0 ? raw.titles : base.titles,
-    };
-    if (hostName && (!state.hostName || state.hostName === '宿主')) {
-        state.hostName = hostName;
+
+    // 原地补全缺失字段并保持对象引用恒定，防止异步回调后写入已失效的旧引用
+    for (const [k, defVal] of Object.entries(base)) {
+        if (raw[k] === undefined) {
+            raw[k] = defVal;
+        }
     }
-    return state;
+    if (!raw.attributes || typeof raw.attributes !== 'object') {
+        raw.attributes = base.attributes;
+    } else {
+        for (const [ak, av] of Object.entries(base.attributes)) {
+            if (!raw.attributes[ak]) raw.attributes[ak] = av;
+        }
+    }
+    if (!Array.isArray(raw.skills)) raw.skills = [];
+    if (!Array.isArray(raw.quests)) raw.quests = [];
+    if (!Array.isArray(raw.achievements) || raw.achievements.length === 0) raw.achievements = base.achievements;
+    if (!Array.isArray(raw.inventory)) raw.inventory = [];
+    if (!Array.isArray(raw.blueprints)) raw.blueprints = [];
+    if (!Array.isArray(raw.customShopItems)) raw.customShopItems = [];
+    if (!raw.shopPurchaseCounts || typeof raw.shopPurchaseCounts !== 'object') raw.shopPurchaseCounts = {};
+    if (!Array.isArray(raw.pendingActions)) raw.pendingActions = [];
+    if (!Array.isArray(raw.logs)) raw.logs = base.logs;
+    if (!Array.isArray(raw.processedSignatures)) raw.processedSignatures = [];
+    if (!raw.snapshots || typeof raw.snapshots !== 'object') raw.snapshots = {};
+    if (!Array.isArray(raw.mvuSyncedTasks)) raw.mvuSyncedTasks = [];
+    if (!raw.mvuTraitTiers || typeof raw.mvuTraitTiers !== 'object') raw.mvuTraitTiers = {};
+    raw.mvuMaxSkillLv = Number(raw.mvuMaxSkillLv) || 0;
+    if (!Array.isArray(raw.titles) || raw.titles.length === 0) raw.titles = base.titles;
+
+    if (hostName && (!raw.hostName || raw.hostName === '宿主')) {
+        raw.hostName = hostName;
+    }
+    return raw;
 }
 
 export function addLog(state, kind, text) {
