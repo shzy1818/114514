@@ -1077,34 +1077,115 @@ export function awakenMvuTraitActiveMove(statData, sysState, traitKey) {
     return { ok: true, moveName: cleanName, cost: MVU_TRAIT_AWAKEN_COST, message: msg };
 }
 
+function scaleSkillCost(rawCost, sysLv, fallbackSlot = '动作', baseSta = 8) {
+    const slotMatch = String(rawCost || '').match(/(动作|攻击)\s*[:：]/);
+    const slot = slotMatch ? slotMatch[1] : fallbackSlot;
+    const staMatch = String(rawCost || '').match(/(\d+)\s*体力/);
+    const origSta = staMatch ? Number(staMatch[1]) : baseSta;
+    const reduced = Math.max(4, origSta - Math.floor(sysLv / 2));
+    return `${slot}: ${reduced}体力`;
+}
+
+function scaleDistanceLabel(distStr, bonus) {
+    const m = String(distStr || '').match(/^([^()]+)\((\d+)\)$/);
+    if (!m) return distStr;
+    const nextVal = Number(m[2]) + Math.min(4, Math.max(0, bonus));
+    return `${m[1].trim()}(${nextVal})`;
+}
+
 export function materializeSkillToMvu(statData, skill) {
     if (!isJmzqStatData(statData) || !skill?.name) return { ok: false, reason: '无效的 MVU 状态或技能' };
     statData['技能'] = statData['技能'] || {};
+    const existing = statData['技能'][skill.name];
     const sysLv = clamp(Math.floor(Number(skill.level) || 1), 1, 10);
     const lv = mapSystemLvToMvuLv(sysLv);
     const meta = MVU_SKILL_RANK_META[lv] || MVU_SKILL_RANK_META[1];
+    const isAbility = skill.category === 'ability';
+    const power = clamp(16 + sysLv * 4, 20, 56);
+    const distBonus = Math.floor(sysLv / 2);
+    const upgradeTag = sysLv >= 2
+        ? `[Lv.${sysLv}/10强化: 效果强度+${(sysLv - 1) * 15}% / 判定与持续增强]`
+        : '';
+
+    const applyActiveGrowth = (rawTags, rawEffects, rawCost) => {
+        const isSupportLike = /致盲|闪光|控制|治疗|止血|包扎|增益|潜行|闪避|位移|护盾|烟雾/.test(`${skill.name} ${skill.desc}`);
+        const fallbackSlot = isSupportLike ? '动作' : '攻击';
+        const finalCost = scaleSkillCost(rawCost, sysLv, fallbackSlot, isAbility ? 10 : 8);
+
+        let nextTags = Array.isArray(rawTags) ? [...rawTags] : [];
+        if (nextTags.some((t) => /^威力\s*[:：]/.test(t))) {
+            nextTags = upsertTagPrefix(nextTags, '威力: ', power);
+        }
+        if (nextTags.some((t) => /^攻击\s*[:：]/.test(t))) {
+            nextTags = upsertTagPrefix(nextTags, '攻击: ', power);
+        }
+        const distIdx = nextTags.findIndex((t) => /^有效距离\s*[:：]/.test(t));
+        let scaledDist = '';
+        if (distIdx >= 0) {
+            const rawDist = nextTags[distIdx].replace(/^有效距离\s*[:：]\s*/, '').trim();
+            scaledDist = scaleDistanceLabel(rawDist, distBonus);
+            nextTags[distIdx] = `有效距离: ${scaledDist}`;
+        }
+
+        const nextEffects = {};
+        for (const [ek, ev] of Object.entries(rawEffects || {})) {
+            let text = String(ev || '');
+            if (/\[\s*消耗\s*:[^\]]*\]/.test(text)) {
+                text = text.replace(/\[\s*消耗\s*:[^\]]*\]/, `[消耗: ${finalCost}]`);
+            } else {
+                text = `[消耗: ${finalCost}] ${text}`;
+            }
+            if (scaledDist && /\[\s*有效距离\s*:[^\]]*\]/.test(text)) {
+                text = text.replace(/\[\s*有效距离\s*:[^\]]*\]/, `[有效距离: ${scaledDist}]`);
+            }
+            text = text.replace(/威力\s*\d+/, `威力${power}`);
+            text = text.replace(/\[Lv\.\d+\/10强化:[^\]]*\]\s*/g, '');
+            if (upgradeTag) {
+                text = text.includes(`威力${power} · `)
+                    ? text.replace(`威力${power} · `, `威力${power} · ${upgradeTag} `)
+                    : `${upgradeTag} ${text}`;
+            }
+            nextEffects[ek] = text.trim();
+        }
+        return { finalCost, nextTags, nextEffects };
+    };
 
     // 若已在生成时按主卡世界书预生成 mvuSpec，直接零副API消耗落盘并清洗
     if (skill.mvuSpec && typeof skill.mvuSpec === 'object' && (Array.isArray(skill.mvuSpec.tags) || skill.mvuSpec.effects)) {
         const spec = skill.mvuSpec;
         const isPassive = skill.category === 'passive' || spec.skillType === '被动';
         const { tags, effects } = sanitizeMvuTagsAndEffects(spec.tags, spec.effects);
-        const costStr = isPassive ? '' : String(spec.cost || '动作: 8体力').trim();
         const catStr = ['战斗技能', '生存专业', '战术招式'].includes(spec.skillCategory)
             ? spec.skillCategory
             : (isPassive ? '战斗技能' : '战术招式');
-        statData['技能'][skill.name] = {
-            level: lv,
-            category: catStr,
-            type: isPassive ? '被动' : '主动',
-            cost: costStr,
-            tags,
-            effects: Object.keys(effects).length > 0
-                ? effects
-                : { [skill.name]: `${costStr ? `[消耗: ${costStr}] ` : ''}${skill.desc || '系统按主卡规范预生成的招式'}` },
-            desc: `【系统${skill.category === 'ability' ? '异能' : isPassive ? '被动' : '战技'}·${skill.rarity || '稀有'} Lv.${sysLv}/10】${skill.desc || ''}`,
-        };
-        if (skill.category === 'ability') {
+        if (isPassive) {
+            statData['技能'][skill.name] = {
+                level: lv,
+                category: catStr,
+                type: '被动',
+                cost: '',
+                tags,
+                effects: Object.keys(effects).length > 0 ? effects : { [skill.name]: skill.desc || '系统按主卡规范预生成的被动技能' },
+                desc: `【系统被动·${skill.rarity || '稀有'} Lv.${sysLv}/10】${skill.desc || ''}`,
+            };
+        } else {
+            const baseCost = existing?.cost || spec.cost || '动作: 8体力';
+            const baseTags = Array.isArray(existing?.tags) && existing.tags.length > 0 ? existing.tags : tags;
+            const baseEffects = existing?.effects && Object.keys(existing.effects).length > 0
+                ? existing.effects
+                : (Object.keys(effects).length > 0 ? effects : { [skill.name]: `[消耗: ${baseCost}] ${skill.desc || '系统按主卡规范预生成的招式'}` });
+            const { finalCost, nextTags, nextEffects } = applyActiveGrowth(baseTags, baseEffects, baseCost);
+            statData['技能'][skill.name] = {
+                level: lv,
+                category: catStr,
+                type: '主动',
+                cost: finalCost,
+                tags: nextTags,
+                effects: nextEffects,
+                desc: `【系统${isAbility ? '异能' : '战技'}·${skill.rarity || '稀有'} Lv.${sysLv}/10】${skill.desc || ''}`,
+            };
+        }
+        if (isAbility) {
             statData['特质'] = statData['特质'] || { 正面: [], 负面: [], 中性: [], 自定义: [], 自定义详情: {} };
             const traitKey = `[系统异能]${skill.name}`;
             if (!statData['特质']['自定义'].includes(traitKey)) {
@@ -1136,15 +1217,12 @@ export function materializeSkillToMvu(statData, skill) {
         return { ok: true, targetPath: `/技能/${skill.name}`, message: `被动技能【${skill.name}】(MVU Lv.${lv}·${meta.rank}) 已写入 MVU 技能栏！` };
     }
 
-    // 主动技能 或 异能血统
-    const isAbility = skill.category === 'ability';
-    const power = clamp(16 + sysLv * 4, 20, 56);
-    statData['技能'][skill.name] = {
-        level: lv,
-        category: '战术招式',
-        type: '主动',
-        cost: isAbility ? '攻击: 10体力' : '攻击: 8体力',
-        tags: [
+    // 主动技能 或 异能血统：若 MVU 中已有同名技能，保留其既有槽位(动作/攻击)与标签结构并随系统等级强化
+    const defaultCost = isAbility ? '攻击: 10体力' : (/致盲|闪光|控制|治疗|止血|包扎|增益|潜行|闪避|位移|护盾|烟雾/.test(`${skill.name} ${skill.desc}`) ? '动作: 8体力' : '攻击: 8体力');
+    const baseCost = existing?.cost || defaultCost;
+    const baseTags = Array.isArray(existing?.tags) && existing.tags.length > 0
+        ? existing.tags
+        : [
             `关联属性: ${isAbility ? 'L' : 'S'}`,
             '单体(敌方)',
             `有效距离: ${isAbility ? '中距(14)' : '近距(3)'}`,
@@ -1152,10 +1230,20 @@ export function materializeSkillToMvu(statData, skill) {
             `威力: ${power}`,
             `攻击: ${power}`,
             '伤害类型: 系统超凡',
-        ],
-        effects: {
-            [skill.name]: `[消耗: 攻击: ${isAbility ? 10 : 8}体力] [单体(敌方)] [有效距离: ${isAbility ? '中距(14)' : '近距(3)'}] 威力${power} · ${skill.desc || '系统赋予的超凡主动战技'}`,
-        },
+        ];
+    const baseEffects = existing?.effects && Object.keys(existing.effects).length > 0
+        ? existing.effects
+        : {
+            [skill.name]: `[消耗: ${baseCost}] [单体(敌方)] [有效距离: ${isAbility ? '中距(14)' : '近距(3)'}] 威力${power} · ${skill.desc || '系统赋予的超凡主动战技'}`,
+        };
+    const { finalCost, nextTags, nextEffects } = applyActiveGrowth(baseTags, baseEffects, baseCost);
+    statData['技能'][skill.name] = {
+        level: lv,
+        category: existing?.category || '战术招式',
+        type: '主动',
+        cost: finalCost,
+        tags: nextTags,
+        effects: nextEffects,
         desc: `【系统${isAbility ? '异能' : '战技'}·${skill.rarity} Lv.${sysLv}/10】${skill.desc || ''}`,
     };
 
