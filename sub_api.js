@@ -815,6 +815,7 @@ export function buildShopGenMessages(state, recentMessages, searchParams = {}, e
             '【mvuSpec 预生成要求】：请在每件商品 JSON 中附带 `mvuSpec` 对象，使其在进入系统背包时即完全符合上述主卡世界书规范：',
             '{"category":"主卡物品九分类","slot":"穿戴部位或空字符串","weight":单件重量KG,"emoji":"图标","tags":["按主卡规范填写标签"],"effects":{"招式或使用名":"[消耗: 攻击或动作: X] [目标类型] [有效距离: 层次(整数)] 机制效果"},"ammo_caliber":"仅热兵器/弓弩填写","ammo_max":仅热兵器/弓弩填写数字}',
             '注意：`单体(友方)` 本身已包含自身，严禁把 `自身` 与 `单体(友方)` 并列或用 `/` 拼接！',
+            '【技能/异能商品量化铁律】：凡 `category` 为 `主动技能` / `被动技能` / `异能血统` 时，严禁只写纯文学空话！`desc` 与 `mvuSpec.effects` 必须包含具体可执行的量化机制数值（如命中/闪避/意志检定 `+X`、部位瞄准/豁免 DC `-X`、SAN/HP 伤害减免 `X%`、移动/掩体惩罚减半等）；其中被动技能 `mvuSpec` 须设 `skillType:"被动"`、`cost:""`、`tags:["关联属性: S|P|E|C|I|A|L","常驻被动"]`。',
         ].join('\n')
         : '';
 
@@ -860,6 +861,7 @@ export function buildGachaForgeMessages(state, slots = [], { themeLabel = '诸�
             '=== 【已绑定主卡世界书规范（必须严格遵守）】 ===',
             worldbookRules,
             '请在每个奖品 JSON 中附带 `mvuSpec`（`category, slot, weight, emoji, tags, effects, ammo_caliber, ammo_max`），严格对齐主卡词条规范；注意 `单体(友方)` 已包含自身，禁止与 `自身` 并列或用 `/` 拼接。',
+            '若奖品为「主动技能 / 被动技能 / 异能血统」，严禁只写空洞文学描述！`desc` 与 `mvuSpec.effects` 必须写明具体量化数值（命中/意志/闪避 `+X`、DC `-X`、SAN/HP 减免 `X%` 等），被动技能须填 `skillType:"被动"`、`cost:""`、`tags:["关联属性: X","常驻被动"]`。',
         ].join('\n')
         : '';
 
@@ -1062,8 +1064,8 @@ export function buildSkillComprehendMessages(state, recentMessages, { hint = '',
         '请结合宿主当前角色卡状态、已有技能与特质、手持武装以及最近剧情，为宿主推演领悟 1 项全新、实用且不与已有技能重复的技能或异能。',
         `类别要求：${catMap[category] || catMap.auto}。`,
         worldbookRules
-            ? '【输出格式铁律】：严格仅输出一个纯 JSON 对象（不要多余解释文字），格式如下：{"name":"技能名","category":"主动/被动/异能","rarity":"精良/稀有/史诗","desc":"40字以内的具体实战机制与感官效果","mvuSpec":{"cost":"动作: 8体力 或 攻击: 8体力（被动留空）","tags":["关联属性: S|P|A|I|C","单体(敌方)/单体(友方)/自身","有效距离: 层次(整数)","核心功能: 伤害|控制|治疗|增益|减益","威力: 28"],"effects":{"技能名":"[消耗: 动作或攻击: X体力] [目标] [有效距离: 层次(整数)] 具体效果"}}}'
-            : '【输出格式铁律】：严格仅输出单条 [SYS:SKILL_GAIN|名称=...|类别=主动/被动/异能|品质=精良/稀有/史诗|描述=40字以内的具体实战机制与感官效果] 标签，禁止输出多余解释文字。',
+            ? '【输出格式铁律】：严格仅输出一个纯 JSON 对象（不要多余解释文字），严禁写纯文学空话！`desc` 与 `mvuSpec.effects` 必须写明具体可执行的量化数值（如命中/闪避/意志 `+X`、DC `-X`、SAN/HP 减免 `X%` 等）。主动技能格式：{"name":"技能名","category":"主动/异能","rarity":"精良/稀有/史诗","desc":"含量化数值的实战机制","mvuSpec":{"cost":"动作: 8体力 或 攻击: 8体力","tags":["关联属性: S|P|A|I|C|L","单体(敌方)/单体(友方)/自身","有效距离: 层次(整数)","核心功能: 伤害|控制|治疗|增益|减益","威力: 28"],"effects":{"技能名":"[消耗: 动作或攻击: X体力] [目标] [有效距离: 层次(整数)] 具体量化效果"}}}；被动技能格式：{"name":"技能名","category":"被动","rarity":"精良/稀有/史诗","desc":"含具体数值加成的常驻机制","mvuSpec":{"skillType":"被动","cost":"","tags":["关联属性: S|P|E|C|I|A|L","常驻被动"],"effects":{"机制名":"常驻被动：具体检定加值/减伤/DC修正数值"}}}'
+            : '【输出格式铁律】：严格仅输出单条 [SYS:SKILL_GAIN|名称=...|类别=主动/被动/异能|品质=精良/稀有/史诗|描述=45字以内且必须含具体量化数值(如命中+2/SAN减伤25%/威力28)] 标签，禁止输出多余解释文字。',
         wbSection,
         extraPrompt ? `【用户补充世界观要求】：${extraPrompt}` : '',
     ].filter(Boolean).join('\n');

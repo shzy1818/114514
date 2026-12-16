@@ -878,6 +878,7 @@ export function useInventoryItem(state, itemId) {
             category: eff.skillCategory || (item.category === '被动技能' || item.type.includes('被动') ? 'passive' : item.category === '异能血统' || item.type.includes('异能') ? 'ability' : 'active'),
             rarity: eff.rarity || item.rarity,
             desc: eff.desc || item.desc,
+            mvuSpec: item.mvuSpec || null,
         });
         msg = res.message;
     } else {

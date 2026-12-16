@@ -1093,6 +1093,58 @@ function scaleDistanceLabel(distStr, bonus) {
     return `${m[1].trim()}(${nextVal})`;
 }
 
+function buildQuantitativePassiveSpec(skill, sysLv) {
+    const text = `${skill?.name || ''} ${skill?.desc || ''}`;
+    const bonus = 1 + Math.ceil(sysLv / 2); // Lv.1:+2, Lv.2:+2, Lv.3:+3 ... Lv.10:+6
+    const pct = 20 + sysLv * 5;              // Lv.1:25%, Lv.2:30% ... Lv.10:70%
+    if (/心志|意志|精神|理智|san|恐慌|动摇|冷静|神经|灵魂/i.test(text)) {
+        return {
+            attr: 'L',
+            category: '战斗技能',
+            effectKey: '精神防线固化',
+            effectVal: `常驻被动：意志(L)与恐慌/动摇豁免检定 +${bonus}；目睹血腥惨状、变异体突袭或尸潮威压时，SAN 损失减少 ${pct}%（Lv.${sysLv}/10）`,
+        };
+    }
+    if (/弹道|射击|枪|狙|瞄准|提前量|弓|弩|远程|鹰眼/i.test(text)) {
+        return {
+            attr: 'P',
+            category: '战斗技能',
+            effectKey: '提前量弹道演算',
+            effectVal: `常驻被动：热兵器/激光/弓弩等远程攻击命中检定 +${bonus}；对高速移动目标的远程命中惩罚减半，部位瞄准防御 DC -${bonus}（Lv.${sysLv}/10）`,
+        };
+    }
+    if (/闪避|身法|潜行|隐蔽|敏捷|跑酷|脚步|反射|躲避/i.test(text)) {
+        return {
+            attr: 'A',
+            category: '战斗技能',
+            effectKey: '极限身法反射',
+            effectVal: `常驻被动：闪避、先手与潜行检定 +${bonus}；狭小地形闪避惩罚减半，移动噪音降低 ${pct}%（Lv.${sysLv}/10）`,
+        };
+    }
+    if (/格斗|近战|刀|剑|枪法|体魄|铁骨|抗击打|防御|肌肉/i.test(text)) {
+        return {
+            attr: 'S',
+            category: '战斗技能',
+            effectKey: '近战体魄专精',
+            effectVal: `常驻被动：近战命中与格挡反击检定 +${bonus}；近身物理受创伤害额外减免 ${Math.min(45, 10 + sysLv * 3)}%（Lv.${sysLv}/10）`,
+        };
+    }
+    if (/医|急救|包扎|解剖|药理|毒|抗性|自愈|体质|耐力/i.test(text)) {
+        return {
+            attr: 'E',
+            category: '生存专业',
+            effectKey: '生理机能强化',
+            effectVal: `常驻被动：耐力/急救相关检定 +${bonus}；创伤出血压制与医疗物品恢复效率提升 ${pct}%（Lv.${sysLv}/10）`,
+        };
+    }
+    return {
+        attr: 'I',
+        category: '战斗技能',
+        effectKey: '系统常驻专精',
+        effectVal: `常驻被动：对应领域动作与判定检定 +${bonus}，综合失误率与精力损耗降低 ${pct}%（Lv.${sysLv}/10） | ${skill?.desc || ''}`.trim(),
+    };
+}
+
 export function materializeSkillToMvu(statData, skill) {
     if (!isJmzqStatData(statData) || !skill?.name) return { ok: false, reason: '无效的 MVU 状态或技能' };
     statData['技能'] = statData['技能'] || {};
@@ -1159,13 +1211,24 @@ export function materializeSkillToMvu(statData, skill) {
             ? spec.skillCategory
             : (isPassive ? '战斗技能' : '战术招式');
         if (isPassive) {
+            const passiveEffects = {};
+            const baseEff = Object.keys(effects).length > 0 ? effects : { [skill.name]: skill.desc || '系统按主卡规范预生成的被动技能' };
+            for (const [ek, ev] of Object.entries(baseEff)) {
+                const cleanEv = String(ev || '').replace(/\[Lv\.\d+\/10强化:[^\]]*\]\s*/g, '').trim();
+                passiveEffects[ek] = sysLv >= 2
+                    ? `[Lv.${sysLv}/10强化: 常驻加成倍率+${(sysLv - 1) * 15}%] ${cleanEv}`
+                    : cleanEv;
+            }
+            const nextPassiveTags = tags.some((t) => /^系统阶位\s*:/.test(t))
+                ? upsertTagPrefix(tags, '系统阶位: ', `Lv.${sysLv}/10`)
+                : [...tags, `系统阶位: Lv.${sysLv}/10`];
             statData['技能'][skill.name] = {
                 level: lv,
                 category: catStr,
                 type: '被动',
                 cost: '',
-                tags,
-                effects: Object.keys(effects).length > 0 ? effects : { [skill.name]: skill.desc || '系统按主卡规范预生成的被动技能' },
+                tags: nextPassiveTags,
+                effects: passiveEffects,
                 desc: `【系统被动·${skill.rarity || '稀有'} Lv.${sysLv}/10】${skill.desc || ''}`,
             };
         } else {
@@ -1203,14 +1266,15 @@ export function materializeSkillToMvu(statData, skill) {
     }
 
     if (skill.category === 'passive') {
+        const pSpec = buildQuantitativePassiveSpec(skill, sysLv);
         statData['技能'][skill.name] = {
             level: lv,
-            category: '战斗技能',
+            category: pSpec.category,
             type: '被动',
             cost: '',
-            tags: [`系统阶位: Lv.${sysLv}/10`],
+            tags: [`关联属性: ${pSpec.attr}`, '常驻被动', `系统阶位: Lv.${sysLv}/10`],
             effects: {
-                '系统被动强化': `Lv.${lv}(${meta.rank}) 命中+${meta.hit}, 意图+${meta.intent} | ${skill.desc || '由万界至高系统灌输的被动精通。'}`,
+                [pSpec.effectKey]: pSpec.effectVal,
             },
             desc: `【系统习得·${skill.rarity} Lv.${sysLv}/10】${skill.desc || ''}`,
         };
