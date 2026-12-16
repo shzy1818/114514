@@ -15,6 +15,7 @@ import {
     allocateAttribute,
     getSkillUpgradeCost,
     upgradeSkill,
+    learnOrUpgradeSkill,
     getAllShopItems,
     buyShopItem,
     useInventoryItem,
@@ -51,7 +52,12 @@ import {
     SUBAPI_SKILL_DEDUCE_COST,
     buildSystemAskMessages,
     parseSubApiItemsPayload,
+    parseSubApiSkillPayload,
     hasSystemTags,
+    detectBoundWorldbookName,
+    fetchAvailableWorldbookNames,
+    loadBoundWorldbookRules,
+    clearWorldbookRuleCache,
 } from './sub_api.js';
 import {
     JMZQ_SPECIAL_KEYS,
@@ -100,6 +106,8 @@ let subApiBusy = false;
 let showSubApiKey = false;
 let subApiTestStatus = null; // { ok: boolean, message: string } | null
 let shopSearchStatus = null; // { ok: boolean, message: string } | null
+let wbRuleStatus = null; // { ok: boolean, worldName: string, matchedComments: string[], charCount: number } | null
+let availableWorldbookList = [];
 let subApiAskAnswer = '';
 let questGenHint = '';
 let subApiModelFilter = '';
@@ -170,6 +178,21 @@ function getGlobalSettings() {
         ctx.extensionSettings[EXTENSION_KEY].subApi,
     );
     return ctx.extensionSettings[EXTENSION_KEY];
+}
+
+async function getBoundWbRulesText(cfg, forceRefresh = false) {
+    if (!cfg || cfg.wbBindEnabled === false) {
+        wbRuleStatus = null;
+        return '';
+    }
+    const ctx = getSTContext();
+    const res = await loadBoundWorldbookRules(cfg, {
+        stContext: ctx,
+        stRequestHeaders: stRequestHeadersFn,
+        forceRefresh,
+    });
+    wbRuleStatus = res;
+    return res?.ok ? res.text : '';
 }
 
 function getMvuDigestSafe() {
@@ -990,7 +1013,7 @@ function renderBagTab(state) {
                                 <span class="wns-card-title">${escapeHtml(it.name)} ×${it.count}</span>
                                 <span class="wns-rarity" style="color:${meta.color}">${escapeHtml(it.rarity)}</span>
                             </div>
-                            <div class="wns-muted">[${escapeHtml(it.category || it.type)}] ${it.equipped ? '· <b style="color:var(--wns-emerald)">已激活/穿戴</b>' : ''}</div>
+                            <div class="wns-muted">[${escapeHtml(it.category || it.type)}] ${it.equipped ? '· <b style="color:var(--wns-emerald)">已激活/穿戴</b>' : ''}${it.mvuSpec ? ' · <span style="color:var(--wns-sky)">📜 已按主卡规范预生成</span>' : ''}</div>
                             <div class="wns-muted">${escapeHtml(it.desc)}</div>
                             ${bonusHtml ? `<div class="wns-bonus-row">${bonusHtml}</div>` : ''}
                             <div style="margin-top:auto;display:flex;gap:6px;flex-wrap:wrap;">
@@ -1050,6 +1073,8 @@ function renderSubApiTab(state) {
     const ctx = getSTContext();
     const profiles = ctx?.extensionSettings?.connectionManager?.profiles || [];
     const isDirectHttp = cfg.provider === 'openai' || cfg.provider === 'gemini' || cfg.provider === 'anthropic';
+    const detectedWb = detectBoundWorldbookName(ctx, cfg.wbBoundName);
+    const wbOptions = [...new Set([...(availableWorldbookList || []), detectedWb].filter(Boolean))];
 
     return `
         <div class="wns-grid-2" style="margin-bottom:14px;">
@@ -1173,6 +1198,40 @@ function renderSubApiTab(state) {
                     <span class="wns-form-label">自定义副 API 额外指令（可选，如指定物价倍率或世界观规则）</span>
                     <textarea class="wns-textarea" rows="3" data-subapi-field="extraPrompt" placeholder="例如：当前为低魔武侠世界，通用点物价按正常的一半计算，严禁出现科幻激光武器。">${escapeHtml(cfg.extraPrompt)}</textarea>
                 </div>
+            </div>
+
+            <div class="wns-card">
+                <div class="wns-card-header">
+                    <span class="wns-card-title">主卡世界书绑定与规范注入</span>
+                    <div style="display:flex;align-items:center;gap:8px;">
+                        <label style="display:flex;align-items:center;gap:5px;cursor:pointer;font-size:12px;">
+                            <input type="checkbox" data-subapi-field="wbBindEnabled" ${cfg.wbBindEnabled !== false ? 'checked' : ''} />
+                            <span style="color:${cfg.wbBindEnabled !== false ? 'var(--wns-emerald)' : 'var(--wns-muted)'};font-weight:700;">${cfg.wbBindEnabled !== false ? '已启用' : '未启用'}</span>
+                        </label>
+                        <button class="wns-btn" data-action="subapi-refresh-wb" ${subApiBusy ? 'disabled' : ''}>🔄 检测/刷新绑定</button>
+                    </div>
+                </div>
+                <div class="wns-muted">
+                    副 API 生成商城物品、抽奖奖品与技能时会自动读取绑定世界书的规则条目，并在系统背包阶段直接预生成符合主卡战斗协议的 <code>mvuSpec</code>（注入终端时<b>零副API消耗</b>）。
+                </div>
+                <div class="wns-form-row">
+                    <span class="wns-form-label">绑定世界书（留空 = 自动绑定当前角色卡主世界书：${escapeHtml(detectedWb || '未检测到')}）</span>
+                    <select class="wns-select" data-subapi-field="wbBoundName">
+                        <option value="">自动绑定当前角色卡主世界书（${escapeHtml(detectedWb || '自动')}）</option>
+                        ${wbOptions.map((n) => `<option value="${escapeHtml(n)}" ${cfg.wbBoundName === n ? 'selected' : ''}>${escapeHtml(n)}</option>`).join('')}
+                    </select>
+                </div>
+                <div class="wns-form-row">
+                    <span class="wns-form-label">规则条目匹配关键词（逗号分隔，按权重提取）</span>
+                    <input class="wns-input" data-subapi-field="wbRuleKeywords" value="${escapeHtml(cfg.wbRuleKeywords || '')}" placeholder="词条规范,生成规则,战斗协议,物品九分类,武器防具,战术招式" />
+                </div>
+                ${wbRuleStatus ? `
+                    <div class="wns-status-banner ${wbRuleStatus.ok ? 'ok' : 'err'}">
+                        ${wbRuleStatus.ok
+                            ? `已绑定【${escapeHtml(wbRuleStatus.worldName)}】，命中 ${wbRuleStatus.matchedComments.length} 条规范（共 ${wbRuleStatus.charCount} 字）：${escapeHtml(wbRuleStatus.matchedComments.join('、'))}`
+                            : `未能在【${escapeHtml(wbRuleStatus.worldName || '当前世界书')}】提取到匹配规则条目，请检查世界书绑定或关键词。`}
+                    </div>
+                ` : ''}
             </div>
 
             <div class="wns-card">
@@ -1565,12 +1624,14 @@ async function handleModalClick(e) {
 
             subApiBusy = true;
             renderModal();
+            const wbRulesText = await getBoundWbRulesText(cfg);
             const messages = buildSkillComprehendMessages(
                 state,
                 getRecentChatMessages(cfg.contextTurns || 4),
                 { hint: skillGenHint, category: skillGenCat },
                 cfg.extraPrompt,
                 getMvuDigestSafe(),
+                wbRulesText,
             );
             const res = await callSubApi(cfg, messages, { stContext: getSTContext(), stRequestHeaders: stRequestHeadersFn });
             subApiBusy = false;
@@ -1578,22 +1639,27 @@ async function handleModalClick(e) {
                 showToast(`技能推演失败（已保护经验未扣除）：${res.error}`, '【副API错误】');
                 break;
             }
-            const skillTags = parseSystemTags(res.text).filter((t) => t.command === 'SKILL_GAIN');
-            if (skillTags.length === 0) {
-                showToast('副API未返回有效的技能推演标签（已保护经验未扣除），请重试。', '【解析提示】');
+            const parsedSkill = parseSubApiSkillPayload(res.text);
+            if (!parsedSkill || !parsedSkill.name) {
+                showToast('副API未返回有效的技能推演数据（已保护经验未扣除），请重试。', '【解析提示】');
                 break;
             }
             const liveState = getState();
             liveState.exp -= SUBAPI_SKILL_DEDUCE_COST;
-            const applyRes = applySystemTags(liveState, skillTags[0].raw, `subskill_${uid()}`);
-            if (applyRes.applied) {
-                const lastSk = liveState.skills[liveState.skills.length - 1];
-                if (lastSk) await tryAutoSyncSkillToMvu(lastSk);
-                applyRes.notifications.forEach((n) => showToast(n.text, '【技能推演成功！】'));
+            const applyRes = learnOrUpgradeSkill(liveState, {
+                name: parsedSkill.name,
+                category: parsedSkill.category,
+                rarity: parsedSkill.rarity,
+                desc: parsedSkill.desc,
+                mvuSpec: parsedSkill.mvuSpec,
+            });
+            if (applyRes.ok) {
+                if (applyRes.skill) await tryAutoSyncSkillToMvu(applyRes.skill);
+                showToast(applyRes.message, '【技能推演成功！】');
                 needSave = true;
             } else {
                 liveState.exp += SUBAPI_SKILL_DEDUCE_COST;
-                showToast('技能应用失败，已退还经验。', '【系统提示】');
+                showToast(applyRes.reason || '技能应用失败，已退还经验。', '【系统提示】');
             }
             break;
         }
@@ -1661,6 +1727,7 @@ async function handleModalClick(e) {
 
             subApiBusy = true;
             renderModal();
+            const wbRulesText = await getBoundWbRulesText(cfg);
             const messages = buildGachaForgeMessages(
                 state,
                 rollPreview.slots,
@@ -1668,6 +1735,7 @@ async function handleModalClick(e) {
                 getRecentChatMessages(cfg.contextTurns || 4),
                 cfg.extraPrompt,
                 getMvuDigestSafe(),
+                wbRulesText,
             );
             const res = await callSubApi(cfg, messages, {
                 stContext: getSTContext(),
@@ -1782,6 +1850,23 @@ async function handleModalClick(e) {
         case 'subapi-toggle-key':
             showSubApiKey = !showSubApiKey;
             break;
+        case 'subapi-refresh-wb': {
+            syncSubApiDomInputs();
+            clearWorldbookRuleCache();
+            const cfg = getSubApiConfig();
+            subApiBusy = true;
+            renderModal();
+            availableWorldbookList = await fetchAvailableWorldbookNames(getSTContext());
+            await getBoundWbRulesText(cfg, true);
+            subApiBusy = false;
+            showToast(
+                wbRuleStatus?.ok
+                    ? `已绑定【${wbRuleStatus.worldName}】，提取 ${wbRuleStatus.matchedComments.length} 条规范。`
+                    : '未检测到匹配的世界书规范条目，请检查世界书名称或关键词。',
+                '【世界书绑定检测】',
+            );
+            break;
+        }
         case 'subapi-fetch-models': {
             syncSubApiDomInputs();
             const cfg = getSubApiConfig();
@@ -1920,6 +2005,7 @@ async function handleModalClick(e) {
             subApiBusy = true;
             shopSearchStatus = { ok: true, message: `正在连接副API（${cfg.model || cfg.provider}）生成商品，请稍候...` };
             renderModal();
+            const wbRulesText = await getBoundWbRulesText(cfg);
             const messages = buildShopGenMessages(
                 state,
                 getRecentChatMessages(cfg.contextTurns || 4),
@@ -1931,6 +2017,7 @@ async function handleModalClick(e) {
                 },
                 cfg.extraPrompt,
                 getMvuDigestSafe(),
+                wbRulesText,
             );
             const res = await callSubApi(cfg, messages, {
                 stContext: getSTContext(),

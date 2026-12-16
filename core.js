@@ -536,7 +536,7 @@ export function normalizeRarity(rawRarity) {
     return map[s] || (RARITY_META[rawRarity] ? rawRarity : '普通');
 }
 
-export function learnOrUpgradeSkill(state, { name, category = 'active', rarity = '普通', desc = '' }) {
+export function learnOrUpgradeSkill(state, { name, category = 'active', rarity = '普通', desc = '', mvuSpec = null }) {
     const cleanName = String(name || '').replace(/^【.*?】/, '').trim();
     if (!cleanName) return { ok: false, reason: '技能名称不能为空' };
     const normCat = normalizeSkillCategory(category);
@@ -568,6 +568,7 @@ export function learnOrUpgradeSkill(state, { name, category = 'active', rarity =
         level: 1,
         maxLevel: 10,
         desc: desc || `${SKILL_CATEGORIES[normCat]}，随等级提升威力显著增强。`,
+        mvuSpec: normalizeMvuSpec(mvuSpec),
     };
     state.skills.push(newSkill);
     const msg = `习得全新${SKILL_CATEGORIES[normCat]}【${cleanName}】（${normRarity} Lv.1）！`;
@@ -654,6 +655,33 @@ export function getEffectiveAttributes(state) {
         }
     }
     return result;
+}
+
+export function normalizeMvuSpec(rawSpec) {
+    if (!rawSpec || typeof rawSpec !== 'object' || Array.isArray(rawSpec)) return null;
+    const out = {};
+    if (typeof rawSpec.category === 'string' && rawSpec.category.trim()) out.category = rawSpec.category.trim();
+    if (typeof rawSpec.slot === 'string') out.slot = rawSpec.slot.trim();
+    if (Number.isFinite(Number(rawSpec.weight)) && Number(rawSpec.weight) > 0) out.weight = Number(rawSpec.weight);
+    if (typeof rawSpec.emoji === 'string' && rawSpec.emoji.trim()) out.emoji = rawSpec.emoji.trim();
+    if (Array.isArray(rawSpec.tags)) out.tags = rawSpec.tags.map((t) => String(t || '').trim()).filter(Boolean);
+    if (rawSpec.effects && typeof rawSpec.effects === 'object' && !Array.isArray(rawSpec.effects)) {
+        out.effects = deepClone(rawSpec.effects);
+    }
+    if (typeof rawSpec.ammo_caliber === 'string' && rawSpec.ammo_caliber.trim()) {
+        out.ammo_caliber = rawSpec.ammo_caliber.trim();
+    }
+    if (Number.isFinite(Number(rawSpec.ammo_max)) && Number(rawSpec.ammo_max) > 0) {
+        out.ammo_max = Math.max(1, Math.floor(Number(rawSpec.ammo_max)));
+    }
+    if (typeof rawSpec.cost === 'string') out.cost = rawSpec.cost.trim();
+    if (typeof rawSpec.skillCategory === 'string' && rawSpec.skillCategory.trim()) {
+        out.skillCategory = rawSpec.skillCategory.trim();
+    }
+    if (typeof rawSpec.skillType === 'string' && rawSpec.skillType.trim()) {
+        out.skillType = rawSpec.skillType.trim();
+    }
+    return Object.keys(out).length > 0 ? out : null;
 }
 
 export function normalizeGeneratedItem(raw, { enforcePriceFloor = true, lockRarity = null, lockCategory = null } = {}) {
@@ -744,6 +772,7 @@ export function normalizeGeneratedItem(raw, { enforcePriceFloor = true, lockRari
         pinned: Boolean(raw?.pinned),
         attrBonuses,
         blueprintSpec,
+        mvuSpec: normalizeMvuSpec(raw?.mvuSpec),
         effect: raw?.effect && typeof raw.effect === 'object' ? raw.effect : effect,
     };
 }
@@ -763,6 +792,9 @@ export function addInventoryItem(state, itemSpec, count = 1) {
     );
     if (existing) {
         existing.count += qty;
+        if (!existing.mvuSpec && itemSpec.mvuSpec) {
+            existing.mvuSpec = normalizeMvuSpec(itemSpec.mvuSpec);
+        }
         return existing;
     }
 
@@ -777,6 +809,7 @@ export function addInventoryItem(state, itemSpec, count = 1) {
         desc: itemSpec.desc || '系统收录的特殊物品。',
         attrBonuses: itemSpec.attrBonuses ? deepClone(itemSpec.attrBonuses) : {},
         blueprintSpec: itemSpec.blueprintSpec ? deepClone(itemSpec.blueprintSpec) : null,
+        mvuSpec: normalizeMvuSpec(itemSpec.mvuSpec),
         effect: itemSpec.effect ? deepClone(itemSpec.effect) : { kind: 'narrative', summary: `使用了【${cleanName}】` },
     };
     state.inventory.push(newItem);

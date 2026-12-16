@@ -12,6 +12,9 @@ export const DEFAULT_SUB_API_SETTINGS = {
     contextTurns: 4,
     autoJudgeMode: 'manual', // 按需触发：仅用于生成任务、专属成就、商城、抽奖与技能推演
     allowPlotAutoTrigger: true,
+    wbBindEnabled: true,
+    wbBoundName: '',
+    wbRuleKeywords: '词条规范,生成规则,战斗协议,物品九分类,武器防具,战术招式',
     extraPrompt: '',
     cachedModels: [],
 };
@@ -53,7 +56,190 @@ export function ensureSubApiSettings(raw) {
     raw.maxTokens = Math.max(128, Number(raw.maxTokens) || DEFAULT_SUB_API_SETTINGS.maxTokens);
     raw.contextTurns = Math.max(1, Math.min(20, Number(raw.contextTurns) || DEFAULT_SUB_API_SETTINGS.contextTurns));
     if (!Array.isArray(raw.cachedModels)) raw.cachedModels = [];
+    raw.wbBindEnabled = raw.wbBindEnabled !== false;
+    raw.wbBoundName = typeof raw.wbBoundName === 'string' ? raw.wbBoundName.trim() : '';
+    raw.wbRuleKeywords = typeof raw.wbRuleKeywords === 'string' && raw.wbRuleKeywords.trim()
+        ? raw.wbRuleKeywords.trim()
+        : DEFAULT_SUB_API_SETTINGS.wbRuleKeywords;
     return raw;
+}
+
+// ==================== 主卡世界书绑定与规则提取 ====================
+
+const wbRulesCache = new Map(); // key: `${wbName}::${keywords}` -> { ts, data }
+const WB_CACHE_TTL_MS = 60 * 1000;
+
+export function clearWorldbookRuleCache() {
+    wbRulesCache.clear();
+}
+
+export function extractWorldbookRuleContext(entries, { keywords = DEFAULT_SUB_API_SETTINGS.wbRuleKeywords, maxChars = 6500 } = {}) {
+    const rawList = Array.isArray(entries)
+        ? entries
+        : (entries && typeof entries === 'object' ? Object.values(entries) : []);
+    const kwList = String(keywords || DEFAULT_SUB_API_SETTINGS.wbRuleKeywords)
+        .split(/[,，、\s]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+
+    const scored = [];
+    for (const e of rawList) {
+        if (!e || e.disable || e.disabled) continue;
+        const comment = String(e.comment || e.name || '').trim();
+        const content = String(e.content || '').trim();
+        if (!content) continue;
+        // 跳过自身配套世界书的通用条目，聚焦主卡规则
+        if (/^【系统(世界观|协议|数值|任务|成就|商城|演出)】/.test(comment)) continue;
+
+        let score = 0;
+        for (const kw of kwList) {
+            if (comment.includes(kw)) score += 10;
+            if (content.includes(kw)) score += 3;
+        }
+        if (/ItemSchema|WeaponSchema|SkillSchema|\[消耗\s*:|有效距离\s*:|物品九分类/.test(content)) {
+            score += 8;
+        }
+        if (score > 0) {
+            scored.push({ score, comment, content });
+        }
+    }
+
+    scored.sort((a, b) => b.score - a.score);
+    const parts = [];
+    const matchedComments = [];
+    let totalLen = 0;
+    for (const item of scored) {
+        const header = `【规则条目: ${item.comment || '未命名'}】`;
+        const block = `${header}\n${item.content}`;
+        if (totalLen + block.length > maxChars) {
+            const remain = maxChars - totalLen - header.length - 12;
+            if (remain > 300) {
+                parts.push(`${header}\n${item.content.slice(0, remain)}…`);
+                matchedComments.push(item.comment || '未命名');
+                totalLen = maxChars;
+            }
+            break;
+        }
+        parts.push(block);
+        matchedComments.push(item.comment || '未命名');
+        totalLen += block.length + 2;
+    }
+
+    const text = parts.join('\n\n');
+    return {
+        text,
+        matchedComments,
+        charCount: text.length,
+    };
+}
+
+export function detectBoundWorldbookName(stContext, preferredName = '') {
+    const pref = String(preferredName || '').trim();
+    if (pref) return pref;
+
+    const charId = stContext?.characterId;
+    const charObj = charId !== undefined && charId !== null ? stContext?.characters?.[charId] : null;
+    const primary = String(charObj?.data?.extensions?.world || '').trim();
+    if (primary && !primary.includes('万界至高系统_配套世界书')) return primary;
+
+    const globalSel = stContext?.worldInfoSettings?.world_info?.globalSelect
+        || stContext?.extensionSettings?.world_info?.globalSelect
+        || [];
+    if (Array.isArray(globalSel)) {
+        const firstNonSys = globalSel.map((x) => String(x || '').trim()).find((x) => x && !x.includes('万界至高系统_配套世界书'));
+        if (firstNonSys) return firstNonSys;
+    }
+
+    const chatLore = String(stContext?.chatMetadata?.world_info || '').trim();
+    if (chatLore && !chatLore.includes('万界至高系统_配套世界书')) return chatLore;
+    return primary || '';
+}
+
+export async function fetchAvailableWorldbookNames(stContext) {
+    const names = new Set();
+    try {
+        const mod = await import('/scripts/world-info.js');
+        if (Array.isArray(mod?.world_names)) {
+            mod.world_names.forEach((n) => { if (n) names.add(String(n)); });
+        }
+    } catch {
+        // 非浏览器环境忽略
+    }
+    const charId = stContext?.characterId;
+    const charWorld = stContext?.characters?.[charId]?.data?.extensions?.world;
+    if (charWorld) names.add(String(charWorld));
+    const globalSel = stContext?.worldInfoSettings?.world_info?.globalSelect || [];
+    if (Array.isArray(globalSel)) {
+        globalSel.forEach((n) => { if (n) names.add(String(n)); });
+    }
+    return [...names].filter(Boolean);
+}
+
+export async function loadBoundWorldbookRules(cfg, { stContext = null, stRequestHeaders = null, forceRefresh = false } = {}) {
+    const empty = { ok: false, worldName: '', text: '', matchedComments: [], charCount: 0, source: 'none' };
+    if (cfg && cfg.wbBindEnabled === false) return empty;
+
+    const worldName = detectBoundWorldbookName(stContext, cfg?.wbBoundName || '');
+    const keywords = cfg?.wbRuleKeywords || DEFAULT_SUB_API_SETTINGS.wbRuleKeywords;
+    const cacheKey = `${worldName || '__embedded__'}::${keywords}`;
+
+    if (!forceRefresh && wbRulesCache.has(cacheKey)) {
+        const cached = wbRulesCache.get(cacheKey);
+        if (Date.now() - cached.ts < WB_CACHE_TTL_MS) {
+            return cached.data;
+        }
+    }
+
+    let entries = null;
+    let source = 'none';
+
+    if (worldName && typeof fetch === 'function') {
+        try {
+            const headers = {
+                'Content-Type': 'application/json',
+                ...(typeof stRequestHeaders === 'function' ? stRequestHeaders() : (stRequestHeaders || {})),
+            };
+            const resp = await fetch('/api/worldinfo/get', {
+                method: 'POST',
+                headers,
+                body: JSON.stringify({ name: worldName }),
+            });
+            if (resp.ok) {
+                const json = await resp.json();
+                if (json?.entries && typeof json.entries === 'object') {
+                    entries = json.entries;
+                    source = 'api';
+                }
+            }
+        } catch {
+            // 降级到角色卡内嵌 worldbook
+        }
+    }
+
+    if (!entries) {
+        const charId = stContext?.characterId;
+        const embedded = stContext?.characters?.[charId]?.data?.character_book?.entries;
+        if (embedded) {
+            entries = embedded;
+            source = 'embedded';
+        }
+    }
+
+    if (!entries) {
+        return { ...empty, worldName };
+    }
+
+    const extracted = extractWorldbookRuleContext(entries, { keywords });
+    const result = {
+        ok: extracted.charCount > 0,
+        worldName: worldName || '角色卡内嵌世界书',
+        text: extracted.text,
+        matchedComments: extracted.matchedComments,
+        charCount: extracted.charCount,
+        source,
+    };
+    wbRulesCache.set(cacheKey, { ts: Date.now(), data: result });
+    return result;
 }
 
 // ==================== URL 智能清洗 ====================
@@ -556,8 +742,8 @@ export function buildTurnJudgeMessages(state, recentMessages, extraPrompt = '', 
         '【判定铁律】：',
         '1. 只能根据「最新一回合剧情」中**已经明确发生**的结果进行结算；前情背景仅作因果参考，绝不能重复结算旧回合的击杀或任务！',
         mvuDigest
-            ? '2. 《缄默之秋3.5》COVID-30 末日击杀经验参考（若正文中包含 <action_info> 战斗演算面板，请优先以面板确认的击杀为准）：普通狂病者/鼠鸦集群(35~70)、追猎恶犬/武装暴徒(90~180)、夜魔/绞索/胆汁怪/破城者/巨擘等变体精英(280~600)、尸潮领主/超事件灾厄(1000+)；通用点通常略低于或等于经验。'
-            : '2. 击杀经验参考：杂兵(25~60)、精英怪(80~180)、小头目(250~500)、区域BOSS(800~2000)；通用点通常略低于或等于经验。',
+            ? '2. 《缄默之秋3.5》COVID-30 末日击杀经验与通用点参考（若正文中包含 <action_info> 战斗演算面板，请优先以面板确认的击杀为准）：普通狂病者/鼠鸦集群(经验50~70/通用点40~60)、追猎恶犬/武装暴徒(经验140~180/通用点115~150)、夜魔/绞索/胆汁怪/破城者/巨擘等变体精英(经验480~600/通用点380~500)、尸潮领主/超事件灾厄(经验1600~2000+/通用点1200~1500+)。'
+            : '2. 击杀经验与通用点参考：杂兵(经验45~60/通用点35~50)、精英怪(经验140~180/通用点115~150)、小头目(经验400~500/通用点320~400)、区域BOSS(经验1600~2000/通用点1200~1500)。',
         '3. 只有敌人彻底死亡或失去反抗能力才结算 KILL；如果只是日常对话、探索或战斗未分胜负，请只输出 [NONE]，不要强行发奖！',
         '4. 输出结果中只包含 [SYS:...] 标签（可多条）或 [NONE]，不要写多余解释。',
         SYS_TAG_SPEC,
@@ -604,7 +790,7 @@ export function buildQuestGenMessages(state, recentMessages, userHint = '', extr
     ];
 }
 
-export function buildShopGenMessages(state, recentMessages, searchParams = {}, extraPrompt = '', mvuDigest = null) {
+export function buildShopGenMessages(state, recentMessages, searchParams = {}, extraPrompt = '', mvuDigest = null, worldbookRules = '') {
     // 兼容旧的 string 传参
     const params = typeof searchParams === 'string'
         ? { query: searchParams, category: '', tierMode: 'gradient', count: 6 }
@@ -622,6 +808,16 @@ export function buildShopGenMessages(state, recentMessages, searchParams = {}, e
         high: '【顶级至宝模式】：以传说~神话品质为主，价格高昂但拥有改变战局的规则级力量。',
     };
 
+    const wbSection = worldbookRules
+        ? [
+            '=== 【已绑定主卡世界书规范（必须严格遵守）】 ===',
+            worldbookRules,
+            '【mvuSpec 预生成要求】：请在每件商品 JSON 中附带 `mvuSpec` 对象，使其在进入系统背包时即完全符合上述主卡世界书规范：',
+            '{"category":"主卡物品九分类","slot":"穿戴部位或空字符串","weight":单件重量KG,"emoji":"图标","tags":["按主卡规范填写标签"],"effects":{"招式或使用名":"[消耗: 攻击或动作: X] [目标类型] [有效距离: 层次(整数)] 机制效果"},"ammo_caliber":"仅热兵器/弓弩填写","ammo_max":仅热兵器/弓弩填写数字}',
+            '注意：`单体(友方)` 本身已包含自身，严禁把 `自身` 与 `单体(友方)` 并列或用 `/` 拼接！',
+        ].join('\n')
+        : '';
+
     const sysPrompt = [
         '你是「万界至高系统·轮回检索终端」的主神兑换数据库引擎。',
         '请根据宿主的检索关键词、锁定分类、当前聊天世界观与宿主等级，实时生成一组严谨、极具轮回空间风味且数值平衡的兑换商品。',
@@ -632,7 +828,10 @@ export function buildShopGenMessages(state, recentMessages, searchParams = {}, e
         '- 「制造图纸」定价约为同阶成品的 40%，「装备配件」约为 35%。',
         '- 可穿戴类（武器防具/装备配件/义体改造/载具机甲/从者构装）可附带合理 `attrBonuses`（键名限定 str/agi/vit/spi/per/luk）。',
         '【输出格式铁律】：严格仅输出一个纯 JSON 数组（不要任何解释文字），每个元素格式如下：',
-        '{"name":"商品名","category":"分类","rarity":"普通/精良/稀有/史诗/传说/神话","price":数字,"limit":0或限购数,"desc":"简明机制与外观描述","attrBonuses":{"agi":2},"targetName":"仅制造图纸填写成品名","targetCategory":"仅制造图纸填写成品分类","craftCost":仅制造图纸填写制造费用数字}',
+        worldbookRules
+            ? '{"name":"商品名","category":"分类","rarity":"普通/精良/稀有/史诗/传说/神话","price":数字,"limit":0或限购数,"desc":"简明机制与外观描述","attrBonuses":{"agi":2},"mvuSpec":{"category":"九分类","slot":"","weight":0.5,"emoji":"📦","tags":[],"effects":{}},"targetName":"仅制造图纸填写成品名","targetCategory":"仅制造图纸填写成品分类","craftCost":仅制造图纸填写制造费用数字}'
+            : '{"name":"商品名","category":"分类","rarity":"普通/精良/稀有/史诗/传说/神话","price":数字,"limit":0或限购数,"desc":"简明机制与外观描述","attrBonuses":{"agi":2},"targetName":"仅制造图纸填写成品名","targetCategory":"仅制造图纸填写成品分类","craftCost":仅制造图纸填写制造费用数字}',
+        wbSection,
         extraPrompt ? `【用户补充世界观要求】：${extraPrompt}` : '',
     ].filter(Boolean).join('\n');
 
@@ -655,7 +854,15 @@ export function buildShopGenMessages(state, recentMessages, searchParams = {}, e
     ];
 }
 
-export function buildGachaForgeMessages(state, slots = [], { themeLabel = '诸天万界综合池', wishKeyword = '' } = {}, recentMessages = [], extraPrompt = '', mvuDigest = null) {
+export function buildGachaForgeMessages(state, slots = [], { themeLabel = '诸天万界综合池', wishKeyword = '' } = {}, recentMessages = [], extraPrompt = '', mvuDigest = null, worldbookRules = '') {
+    const wbSection = worldbookRules
+        ? [
+            '=== 【已绑定主卡世界书规范（必须严格遵守）】 ===',
+            worldbookRules,
+            '请在每个奖品 JSON 中附带 `mvuSpec`（`category, slot, weight, emoji, tags, effects, ammo_caliber, ammo_max`），严格对齐主卡词条规范；注意 `单体(友方)` 已包含自身，禁止与 `自身` 并列或用 `/` 拼接。',
+        ].join('\n')
+        : '';
+
     const sysPrompt = [
         '你是「万界至高系统·诸天轮盘锻造中枢」。',
         '系统已经在前端通过公平概率与保底算法掷出了本次抽奖每个槽位的【品质(rarity)】与【分类(category)】。',
@@ -664,7 +871,10 @@ export function buildGachaForgeMessages(state, slots = [], { themeLabel = '诸�
         '1. 必须严格按照输入 `slots` 的数量与顺序输出，绝不允许擅自改变任何槽位的 `rarity` 和 `category`！',
         '2. 祈愿词只影响物品流派与风味倾向，绝不可让低品质槽位出现超模数值。',
         '3. 严格仅输出一个纯 JSON 数组，每个元素格式：',
-        '{"slot":1,"name":"奖品名","category":"对应分类","rarity":"对应品质","desc":"风味与实战效果描述","attrBonuses":{"str":2},"targetName":"仅制造图纸填写","targetCategory":"仅制造图纸填写","craftCost":仅制造图纸填写数字}',
+        worldbookRules
+            ? '{"slot":1,"name":"奖品名","category":"对应分类","rarity":"对应品质","desc":"风味与实战效果描述","attrBonuses":{"str":2},"mvuSpec":{"category":"九分类","slot":"","weight":0.5,"emoji":"📦","tags":[],"effects":{}},"targetName":"仅制造图纸填写","targetCategory":"仅制造图纸填写","craftCost":仅制造图纸填写数字}'
+            : '{"slot":1,"name":"奖品名","category":"对应分类","rarity":"对应品质","desc":"风味与实战效果描述","attrBonuses":{"str":2},"targetName":"仅制造图纸填写","targetCategory":"仅制造图纸填写","craftCost":仅制造图纸填写数字}',
+        wbSection,
         extraPrompt ? `【用户补充要求】：${extraPrompt}` : '',
     ].filter(Boolean).join('\n');
 
@@ -833,18 +1043,28 @@ export function buildAchievementGenMessages(state, recentMessages, userHint = ''
 
 export const SUBAPI_SKILL_DEDUCE_COST = 180;
 
-export function buildSkillComprehendMessages(state, recentMessages, { hint = '', category = 'auto' } = {}, extraPrompt = '', mvuDigest = null) {
+export function buildSkillComprehendMessages(state, recentMessages, { hint = '', category = 'auto' } = {}, extraPrompt = '', mvuDigest = null, worldbookRules = '') {
     const catMap = {
         auto: '由系统根据宿主当前装备、战斗风格与剧情危机自动选择最合适的类别（主动/被动/异能）',
         active: '必须为「主动」战技（适用于实战交锋或危急脱困）',
         passive: '必须为「被动」熟练度技能或体质专精（常驻生效）',
         ability: '必须为「异能」超凡能力或血统觉醒',
     };
+    const wbSection = worldbookRules
+        ? [
+            '=== 【已绑定主卡世界书规范（必须严格遵守）】 ===',
+            worldbookRules,
+        ].join('\n')
+        : '';
+
     const sysPrompt = [
         '你是「万界至高系统」的功法与异能推演中枢。',
-        '请结合宿主当前《缄默之秋3.5》状态、已有技能与特质、手持武装以及最近剧情，为宿主推演领悟 1 项全新、实用且不与已有技能重复的技能或异能。',
+        '请结合宿主当前角色卡状态、已有技能与特质、手持武装以及最近剧情，为宿主推演领悟 1 项全新、实用且不与已有技能重复的技能或异能。',
         `类别要求：${catMap[category] || catMap.auto}。`,
-        '【输出格式铁律】：严格仅输出单条 [SYS:SKILL_GAIN|名称=...|类别=主动/被动/异能|品质=精良/稀有/史诗|描述=40字以内的具体实战机制与感官效果] 标签，禁止输出多余解释文字。',
+        worldbookRules
+            ? '【输出格式铁律】：严格仅输出一个纯 JSON 对象（不要多余解释文字），格式如下：{"name":"技能名","category":"主动/被动/异能","rarity":"精良/稀有/史诗","desc":"40字以内的具体实战机制与感官效果","mvuSpec":{"cost":"动作: 8体力 或 攻击: 8体力（被动留空）","tags":["关联属性: S|P|A|I|C","单体(敌方)/单体(友方)/自身","有效距离: 层次(整数)","核心功能: 伤害|控制|治疗|增益|减益","威力: 28"],"effects":{"技能名":"[消耗: 动作或攻击: X体力] [目标] [有效距离: 层次(整数)] 具体效果"}}}'
+            : '【输出格式铁律】：严格仅输出单条 [SYS:SKILL_GAIN|名称=...|类别=主动/被动/异能|品质=精良/稀有/史诗|描述=40字以内的具体实战机制与感官效果] 标签，禁止输出多余解释文字。',
+        wbSection,
         extraPrompt ? `【用户补充世界观要求】：${extraPrompt}` : '',
     ].filter(Boolean).join('\n');
 
@@ -884,6 +1104,62 @@ export function buildSystemAskMessages(state, recentMessages, question, extraPro
         { role: 'system', content: sysPrompt },
         { role: 'user', content: userContent },
     ];
+}
+
+export function parseSubApiSkillPayload(text) {
+    if (!text || typeof text !== 'string') return null;
+    const cleaned = text
+        .replace(/<think>[\s\S]*?<\/think>/gi, '')
+        .replace(/<thought>[\s\S]*?<\/thought>/gi, '')
+        .trim();
+
+    const tryParseObj = (str) => {
+        if (!str) return null;
+        for (const cand of [str.trim(), str.trim().replace(/,\s*([}\]])/g, '$1')]) {
+            try {
+                const parsed = JSON.parse(cand);
+                const obj = Array.isArray(parsed) ? parsed[0] : parsed;
+                if (obj && typeof obj === 'object' && obj.name) return obj;
+            } catch {
+                // 继续
+            }
+        }
+        return null;
+    };
+
+    const fence = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/i);
+    let obj = fence ? tryParseObj(fence[1]) : null;
+    if (!obj) {
+        const stripped = cleaned.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
+        obj = tryParseObj(stripped);
+        if (!obj) {
+            const s = stripped.indexOf('{');
+            const e = stripped.lastIndexOf('}');
+            if (s !== -1 && e > s) obj = tryParseObj(stripped.slice(s, e + 1));
+        }
+    }
+    if (obj && obj.name) {
+        return {
+            name: String(obj.name).trim(),
+            category: String(obj.category || '主动').trim(),
+            rarity: String(obj.rarity || '稀有').trim(),
+            desc: String(obj.desc || '').trim(),
+            mvuSpec: obj.mvuSpec && typeof obj.mvuSpec === 'object' ? obj.mvuSpec : null,
+        };
+    }
+
+    const skillTags = parseSystemTags(text).filter((t) => t.command === 'SKILL_GAIN');
+    if (skillTags.length > 0) {
+        const p = skillTags[0].params || {};
+        return {
+            name: p['名称'] || p.name || skillTags[0].positional?.[0] || '',
+            category: p['类别'] || p.category || '主动',
+            rarity: p['品质'] || p.rarity || '稀有',
+            desc: p['描述'] || p.desc || '',
+            mvuSpec: null,
+        };
+    }
+    return null;
 }
 
 export function hasSystemTags(text) {

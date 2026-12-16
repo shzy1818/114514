@@ -36,6 +36,36 @@ export const MVU_FOUNDATION_SKILL_COST = 100;
 export const MVU_TACTICAL_UNLOCK_COST = 150;
 export const MVU_TRAIT_AWAKEN_COST = 100;
 
+export const MVU_VALID_ITEM_CATEGORIES = [
+    '武器弹药', '护甲衣物', '医疗药品', '食物与水',
+    '工具零件', '燃料能源', '材料素材', '贵重物品', '其他杂物',
+];
+
+export const MVU_VALID_SLOTS = [
+    '头部', '面部', '躯干', '手臂', '手部', '腿部', '脚部', '主手', '副手', '背负',
+];
+
+export function sanitizeMvuTagsAndEffects(tags = [], effects = {}) {
+    let cleanTags = Array.isArray(tags) ? tags.map((t) => String(t || '').trim()).filter(Boolean) : [];
+    const hasSingleAlly = cleanTags.some((t) => /^单体\(友方\)$/.test(t));
+    if (hasSingleAlly) {
+        cleanTags = cleanTags.filter((t) => !/^自身$/.test(t));
+    }
+
+    const cleanEffects = {};
+    if (effects && typeof effects === 'object' && !Array.isArray(effects)) {
+        for (const [k, v] of Object.entries(effects)) {
+            if (!k) continue;
+            let text = String(v ?? '');
+            text = text
+                .replace(/\[\s*(?:自身\s*\/\s*单体\(友方\)|单体\(友方\)\s*\/\s*自身)\s*\]/g, '[单体(友方)]')
+                .trim();
+            cleanEffects[k] = text;
+        }
+    }
+    return { tags: cleanTags, effects: cleanEffects };
+}
+
 export function getMvuSkillUpgradeCost(lv) {
     const cur = clamp(Math.floor(Number(lv) || 1), 1, 5);
     if (cur >= 5) return Infinity;
@@ -1046,6 +1076,43 @@ export function materializeSkillToMvu(statData, skill) {
     const lv = mapSystemLvToMvuLv(sysLv);
     const meta = MVU_SKILL_RANK_META[lv] || MVU_SKILL_RANK_META[1];
 
+    // 若已在生成时按主卡世界书预生成 mvuSpec，直接零副API消耗落盘并清洗
+    if (skill.mvuSpec && typeof skill.mvuSpec === 'object' && (Array.isArray(skill.mvuSpec.tags) || skill.mvuSpec.effects)) {
+        const spec = skill.mvuSpec;
+        const isPassive = skill.category === 'passive' || spec.skillType === '被动';
+        const { tags, effects } = sanitizeMvuTagsAndEffects(spec.tags, spec.effects);
+        const costStr = isPassive ? '' : String(spec.cost || '动作: 8体力').trim();
+        const catStr = ['战斗技能', '生存专业', '战术招式'].includes(spec.skillCategory)
+            ? spec.skillCategory
+            : (isPassive ? '战斗技能' : '战术招式');
+        statData['技能'][skill.name] = {
+            level: lv,
+            category: catStr,
+            type: isPassive ? '被动' : '主动',
+            cost: costStr,
+            tags,
+            effects: Object.keys(effects).length > 0
+                ? effects
+                : { [skill.name]: `${costStr ? `[消耗: ${costStr}] ` : ''}${skill.desc || '系统按主卡规范预生成的招式'}` },
+            desc: `【系统${skill.category === 'ability' ? '异能' : isPassive ? '被动' : '战技'}·${skill.rarity || '稀有'} Lv.${sysLv}/10】${skill.desc || ''}`,
+        };
+        if (skill.category === 'ability') {
+            statData['特质'] = statData['特质'] || { 正面: [], 负面: [], 中性: [], 自定义: [], 自定义详情: {} };
+            const traitKey = `[系统异能]${skill.name}`;
+            if (!statData['特质']['自定义'].includes(traitKey)) {
+                statData['特质']['自定义'].push(traitKey);
+            }
+            const modL = clamp(1 + Math.floor(sysLv / 2), 1, 6);
+            const modP = clamp(1 + Math.floor(sysLv / 4), 1, 4);
+            statData['特质']['自定义详情'][traitKey] = {
+                描述: skill.desc || '宿主通过万界至高系统觉醒的超凡异能。',
+                属性修正: `L:${modL},P:${modP}`,
+                战斗常驻效果: `解锁主动异能招式【${skill.name}】(MVU Lv.${lv})`,
+            };
+        }
+        return { ok: true, targetPath: `/技能/${skill.name}`, message: `【${skill.name}】(MVU Lv.${lv}·已按主卡规范预生成) 已写入 MVU 技能栏！` };
+    }
+
     if (skill.category === 'passive') {
         statData['技能'][skill.name] = {
             level: lv,
@@ -1112,6 +1179,82 @@ function upsertBagItemEntry(statData, name, entry) {
     }
     statData['物品'][name] = { ...entry, count: addCount };
     return addCount;
+}
+
+export function isThrowableItem(name = '', desc = '') {
+    const text = `${name} ${desc}`;
+    if (/发射器|火箭筒|榴弹枪|枪|炮|图纸|蓝图|设计图|配方/.test(name)) return false;
+    return /手雷|手榴弹|破片雷|高爆雷|燃烧瓶|莫洛托夫|闪光弹|震爆弹|烟雾弹|催泪弹|毒气弹|震撼弹|铝热弹|炸药包|诱饵|飞刀|飞镖|一次性投掷物/.test(text);
+}
+
+export function buildThrowableMvuItem(item, { qty = 1, quality = '普通', origin = '原品民用', scale = 1 } = {}) {
+    const name = String(item?.name || '');
+    const desc = String(item?.desc || '').trim();
+    const text = `${name} ${desc}`;
+    const radiusMatch = text.match(/半径\s*(\d+)\s*[米格]/);
+    const radius = radiusMatch ? clamp(Number(radiusMatch[1]) || 3, 1, 10) : 3;
+    const rangeLabel = `范围: 近距(${radius})+圆(所有)`;
+
+    let emoji = '💣';
+    let weight = 0.35;
+    let distLabel = '有效距离: 近中程(12)';
+    let tags;
+    let moveKey = '拉环投掷';
+    let unit = '枚';
+
+    if (/燃烧瓶|莫洛托夫|铝热/.test(text)) {
+        emoji = '🔥';
+        weight = 0.5;
+        distLabel = '有效距离: 近中程(10)';
+        moveKey = '点燃投掷';
+        unit = '瓶';
+        tags = ['投掷物', rangeLabel, distLabel, `攻击: ${Math.round(28 * scale)}`, '伤害类型: 火焰', '噪音: 高'];
+    } else if (/闪光|震爆|震撼/.test(text)) {
+        emoji = '⚡';
+        weight = 0.35;
+        moveKey = '投掷致盲';
+        tags = ['投掷物', '控制', rangeLabel, distLabel, '噪音: 震耳'];
+    } else if (/烟雾|催泪|毒气/.test(text)) {
+        emoji = '💨';
+        weight = 0.35;
+        moveKey = '投掷烟幕';
+        tags = ['投掷物', '功能道具', rangeLabel, distLabel, '噪音: 低'];
+    } else if (/诱饵/.test(text)) {
+        emoji = '🎯';
+        weight = 0.5;
+        distLabel = '有效距离: 近中程(15)';
+        moveKey = '投掷诱饵';
+        tags = ['投掷物', '诱饵', rangeLabel, distLabel, '噪音: 低'];
+    } else if (/飞刀|飞镖/.test(text)) {
+        emoji = '🗡️';
+        weight = 0.25;
+        distLabel = '有效距离: 近中程(10)';
+        moveKey = '掷出飞刃';
+        unit = '把';
+        tags = ['投掷物', '单体(敌方)', distLabel, `攻击: ${Math.round(18 * scale)}`, '伤害类型: 穿刺', '噪音: 无声'];
+    } else {
+        tags = ['投掷物', rangeLabel, distLabel, `攻击: ${Math.round(35 * scale)}`, '伤害类型: 爆炸物理', '噪音: 震耳'];
+    }
+
+    const scopeBracket = tags.includes('单体(敌方)') ? '[单体(敌方)]' : `[${rangeLabel}]`;
+    return {
+        emoji,
+        count: qty,
+        quality,
+        origin,
+        weight,
+        condition: 100,
+        category: '武器弹药',
+        slot: '',
+        cumbersomeness: 0,
+        cumbersomeness_offset: 0,
+        carry_bonus: 0,
+        tags,
+        effects: {
+            [moveKey]: `[消耗: 攻击: 1${unit}] ${scopeBracket} [${distLabel}] ${desc || '一次性战术投掷物'}`,
+        },
+        detail: `【系统具现·${quality}】${desc || '一次性战术投掷物'}`,
+    };
 }
 
 export function materializeItemToMvu(statData, item, { qty = 1, forceBag = false, swapOccupiedEquip = false } = {}) {
@@ -1417,6 +1560,83 @@ function inferArcBlueprintMaterials(targetName, targetCategory, desc, scale = 1)
         return { ok: true, targetPath: `/物品/${item.name}`, message: `配件【${item.name}】×${qty} 已存入 MVU 背包（现有 ${total} 件）！` };
     }
 
+    // 4.2 若商品/奖品在生成时已按主卡世界书预生成 mvuSpec，直接零副API消耗落盘并做本地防呆清洗
+    const specializedCats = ['义体改造', '载具机甲', '制造图纸', '主动技能', '被动技能', '异能血统'];
+    if (!specializedCats.includes(cat) && item.mvuSpec && typeof item.mvuSpec === 'object'
+        && ((Array.isArray(item.mvuSpec.tags) && item.mvuSpec.tags.length > 0)
+            || (item.mvuSpec.effects && Object.keys(item.mvuSpec.effects).length > 0))) {
+        const spec = item.mvuSpec;
+        const validCat = MVU_VALID_ITEM_CATEGORIES.includes(spec.category)
+            ? spec.category
+            : (cat === '武器防具' ? '武器弹药' : '其他杂物');
+        const validSlot = MVU_VALID_SLOTS.includes(spec.slot) ? spec.slot : '';
+        const { tags: cleanTags, effects: cleanEffects } = sanitizeMvuTagsAndEffects(spec.tags, spec.effects);
+        const obj = {
+            emoji: spec.emoji || (validCat === '武器弹药' ? '⚔️' : validCat === '护甲衣物' ? '🛡️' : validCat === '医疗药品' ? '💊' : '📦'),
+            count: qty,
+            quality,
+            origin,
+            weight: Number.isFinite(Number(spec.weight)) && Number(spec.weight) > 0 ? Number(spec.weight) : 0.5,
+            condition: 100,
+            category: validCat,
+            slot: validSlot,
+            cumbersomeness: validSlot ? 1.5 : 0,
+            cumbersomeness_offset: 0,
+            carry_bonus: 0,
+            tags: cleanTags,
+            effects: Object.keys(cleanEffects).length > 0 ? cleanEffects : { '物品说明': item.desc || '系统预生成物品' },
+            detail: `【系统具现·${quality}】${item.desc || ''}`,
+        };
+        if (spec.ammo_caliber) {
+            const maxAmmo = Math.max(1, Math.floor(Number(spec.ammo_max) || 10));
+            obj.ammo_current = maxAmmo;
+            obj.ammo_max = maxAmmo;
+            obj.ammo_caliber = String(spec.ammo_caliber).trim();
+            upsertBagItemEntry(statData, obj.ammo_caliber, {
+                emoji: obj.ammo_caliber === '箭矢' ? '🏹' : '🧨',
+                count: maxAmmo * 2,
+                quality: '精良',
+                origin: '原品军用',
+                weight: obj.ammo_caliber === '箭矢' ? 0.05 : 0.015,
+                condition: 100,
+                category: '武器弹药',
+                slot: '',
+                cumbersomeness: 0,
+                cumbersomeness_offset: 0,
+                carry_bonus: 0,
+                tags: ['弹药', `口径: ${obj.ammo_caliber}`],
+                effects: {},
+                detail: `系统随械配发的 ${obj.ammo_caliber}。`,
+            });
+        }
+        if (validSlot && !forceBag) {
+            statData['装备'][validSlot] = statData['装备'][validSlot] || {};
+            const slotEmpty = Object.keys(statData['装备'][validSlot]).length === 0;
+            if (slotEmpty) {
+                statData['装备'][validSlot][item.name] = obj;
+                return { ok: true, targetPath: `/装备/${validSlot}/${item.name}`, message: `【${item.name}】（主卡规范预生成）已直接穿戴至 MVU /装备/${validSlot}！` };
+            }
+            if (swapOccupiedEquip) {
+                for (const oldKey of Object.keys(statData['装备'][validSlot])) {
+                    const oldObj = statData['装备'][validSlot][oldKey];
+                    if (oldObj) upsertBagItemEntry(statData, oldKey, oldObj);
+                    delete statData['装备'][validSlot][oldKey];
+                }
+                statData['装备'][validSlot][item.name] = obj;
+                return { ok: true, targetPath: `/装备/${validSlot}/${item.name}`, message: `【${item.name}】（主卡规范预生成）已穿戴至 /装备/${validSlot}（旧装备已退回终端背包）！` };
+            }
+        }
+        const total = upsertBagItemEntry(statData, item.name, obj);
+        return { ok: true, targetPath: `/物品/${item.name}`, message: `【${item.name}】×${qty}（主卡规范预生成）已存入 MVU 背包（现有 ${total} 件）！` };
+    }
+
+    // 4.5 投掷物（手雷/燃烧瓶/闪光弹/烟雾弹/诱饵等，优先于武器防具与基础补给拦截并存入 /物品）
+    if (cat !== '主动技能' && cat !== '被动技能' && cat !== '异能血统' && isThrowableItem(item.name, item.desc)) {
+        const throwObj = buildThrowableMvuItem(item, { qty, quality, origin, scale });
+        const total = upsertBagItemEntry(statData, item.name, throwObj);
+        return { ok: true, targetPath: `/物品/${item.name}`, message: `投掷物【${item.name}】×${qty} 已存入 MVU 背包（现有 ${total} 枚，可在战斗行动选择器投掷）！` };
+    }
+
     // 5. 武器防具 -> 严格按热兵器 / 弓弩 / 冷兵器 / 防具携行具生成并自动穿戴或入包
     if (cat === '武器防具') {
         const { kind, subKind, slot } = inferWeaponSlotAndKind(item.name, item.desc);
@@ -1665,10 +1885,20 @@ function inferArcBlueprintMaterials(targetName, targetCategory, desc, scale = 1)
         cumbersomeness: 0,
         cumbersomeness_offset: 0,
         carry_bonus: 0,
-        tags: cat === '材料奇物' ? ['材料来源: 军用'] : [mvuCategory === '医疗药品' ? '医疗' : '消耗品', '自身', '有效距离: 贴身(0)'],
-        effects: mvuCategory === '医疗药品' || mvuCategory === '食物与水'
-            ? { '快速使用': `[消耗: 动作: 1件] [自身] [有效距离: 贴身(0)] ${item.desc}` }
-            : { '物品说明': item.desc },
+        tags: cat === '材料奇物'
+            ? ['材料来源: 军用']
+            : mvuCategory === '医疗药品'
+                ? ['医疗', '治疗', '单体(友方)', '有效距离: 近距(1)']
+                : mvuCategory === '食物与水'
+                    ? ['消耗品', '自身', '有效距离: 贴身(0)']
+                    : ['功能道具', '自身', '有效距离: 贴身(0)'],
+        effects: cat === '材料奇物'
+            ? { '材料说明': item.desc }
+            : mvuCategory === '医疗药品'
+                ? { '战地使用': `[消耗: 动作: 1件] [单体(友方)] [有效距离: 近距(1)] ${item.desc}` }
+                : mvuCategory === '食物与水'
+                    ? { '快速食用': `[消耗: 动作: 1份] [自身] [有效距离: 贴身(0)] ${item.desc}` }
+                    : { '快速使用': `[消耗: 动作: 1件] [自身] [有效距离: 贴身(0)] ${item.desc}` },
         detail: `【系统具现·${quality}】${item.desc}`,
     };
     return { ok: true, targetPath: `/物品/${item.name}`, message: `【${item.name}】已存入 MVU 背包（/物品）！` };
