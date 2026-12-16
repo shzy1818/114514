@@ -328,6 +328,14 @@ export async function commitMvuRecord(record, stContext, mvuGlobal = globalThis.
     }
     if (ok && Array.isArray(record.trailingUserFloors)) {
         for (const uf of record.trailingUserFloors) {
+            if (mvuGlobal && typeof mvuGlobal.replaceMvuData === 'function' && stContext?.chat?.[uf]?.variables) {
+                try {
+                    await mvuGlobal.replaceMvuData(record.bundle, { type: 'message', message_id: uf });
+                    continue;
+                } catch {
+                    // 回退直接写回
+                }
+            }
             if (stContext?.chat?.[uf]?.variables) {
                 writeVariablesDirect(stContext, uf, record.bundle);
             }
@@ -1974,6 +1982,25 @@ export function transferAllBagItemsToMvu(statData, sysState, { deferDeduct = fal
 
 // ==================== 扩展异能：质形重构（分解异能）联动 ====================
 
+export function getMatterReconstructMoveSpec(tier = 1) {
+    const t = clamp(Math.floor(Number(tier) || 1), 1, 5);
+    const power = clamp(18 + t * 8, 20, 65);
+    const stamina = Math.max(5, 9 - t);
+    const dist = t >= 4 ? '近距(3)' : t >= 2 ? '近距(2)' : '贴身(1)';
+    const speedMult = Number((1 + (t - 1) * 0.5).toFixed(1));
+    const staMult = Number(Math.max(0.4, 1 - (t - 1) * 0.15).toFixed(2));
+    return {
+        tier: t,
+        power,
+        stamina,
+        cost: `动作: ${stamina}体力`,
+        dist,
+        speedMult,
+        staMult,
+        effectText: `[消耗: 动作: ${stamina}体力] [单体(敌方)] [有效距离: ${dist}] 威力${power} · 以质形重构原子解构力场撕裂目标护甲、门锁或死物屏障，战后可直接回收概念材料`,
+    };
+}
+
 export function awakenMatterReconstructMove(statData, sysState) {
     if (!isJmzqStatData(statData)) return { ok: false, reason: '当前对话未检测到《缄默之秋3.5》MVU 数据' };
     const mrEnabled = Boolean(statData['扩展内容']?.['质形重构'] || statData['金手指']?.['已觉醒'] || statData['亚空间'] || statData['图谱库']);
@@ -1990,29 +2017,30 @@ export function awakenMatterReconstructMove(statData, sysState) {
 
     const mrKey = '[扩展异能]质形重构';
     const tier = clamp(Math.floor(Number(sysState?.mvuTraitTiers?.[mrKey]) || 1), 1, 5);
-    const power = clamp(18 + tier * 8, 20, 65);
+    const mvSpec = getMatterReconstructMoveSpec(tier);
     sysState.exp -= MVU_TRAIT_AWAKEN_COST;
 
     statData['技能'][moveName] = {
         level: tier,
         category: '战术招式',
         type: '主动',
-        cost: '动作: 8体力',
+        cost: mvSpec.cost,
         tags: [
             '关联属性: I',
             '单体(敌方)',
-            '有效距离: 贴身(1)',
+            `有效距离: ${mvSpec.dist}`,
             '核心功能: 伤害',
-            `威力: ${power}`,
+            `威力: ${mvSpec.power}`,
+            `攻击: ${mvSpec.power}`,
             `衍生自:${mrKey}`,
         ],
         effects: {
-            [moveName]: `[消耗: 动作: 8体力] [单体(敌方)] [有效距离: 贴身(1)] 威力${power} · 以质形重构原子解构力场撕裂目标护甲、门锁或死物屏障，战后可直接回收概念材料`,
+            [moveName]: mvSpec.effectText,
         },
         desc: '【扩展异能·战技化】将自身独有的质形重构分解异能压缩为贴身瞬息解构冲击，可在《末日战斗行动选择器》直接释放。',
     };
 
-    const msg = `消耗 ${MVU_TRAIT_AWAKEN_COST} 通用经验，【质形重构】已具现为主动战斗招式【${moveName}】！`;
+    const msg = `消耗 ${MVU_TRAIT_AWAKEN_COST} 通用经验，【质形重构】已具现为主动战斗招式【${moveName}】（威力 ${mvSpec.power}）！`;
     addLog(sysState, 'skill', msg);
     pushPendingAction(sysState, `宿主将【质形重构】异能编纂为主动战技【${moveName}】`);
     return { ok: true, moveName, cost: MVU_TRAIT_AWAKEN_COST, message: msg };
@@ -2037,6 +2065,24 @@ export function upgradeMatterReconstruct(statData, sysState) {
     const newTier = curTier + 1;
     sysState.mvuTraitTiers[mrKey] = newTier;
 
+    // 按阶位增量真实提升 SPECIAL 属性（上限 10）
+    statData.SPECIAL = statData.SPECIAL || {};
+    const tierDeltaMap = {
+        2: { I: 1 },
+        3: { P: 1 },
+        4: { I: 1 },
+        5: { I: 1, P: 1 },
+    };
+    const gainedParts = [];
+    for (const [k, delta] of Object.entries(tierDeltaMap[newTier] || {})) {
+        const before = Number(statData.SPECIAL[k]) || 0;
+        const after = clamp(before + delta, -10, 10);
+        statData.SPECIAL[k] = after;
+        if (after > before) gainedParts.push(`${k}+${after - before}(${after})`);
+    }
+
+    const mvSpec = getMatterReconstructMoveSpec(newTier);
+
     statData['特质'] = statData['特质'] || { 正面: [], 负面: [], 中性: [], 自定义: [], 自定义详情: {} };
     statData['特质']['自定义'] = Array.isArray(statData['特质']['自定义']) ? statData['特质']['自定义'] : [];
     statData['特质']['自定义详情'] = statData['特质']['自定义详情'] || {};
@@ -2045,23 +2091,36 @@ export function upgradeMatterReconstruct(statData, sysState) {
     }
     const attrMod = `I:${Math.min(6, newTier)},P:${Math.min(4, Math.ceil(newTier / 2))}`;
     statData['特质']['自定义详情'][mrKey] = {
-        描述: `【系统进化·${newTier}阶】质形重构原子拆解速率、精细度与亚空间重构控制力大幅跃升（属性修正 ${attrMod}）。`,
+        描述: `【系统进化·${newTier}阶】质形重构原子拆解速率、精细度与亚空间重构控制力跃升（炼制 ${mvSpec.speedMult}x 加速 / 体力×${mvSpec.staMult}，${attrMod}）。`,
         属性修正: attrMod,
-        战斗常驻效果: `[系统进化·${newTier}阶] 质形重构分解/制造耗时降低、战时解构力场出力提升`,
+        战斗常驻效果: `[系统进化·${newTier}阶] 质形重构分解/制造耗时 ${mvSpec.speedMult}x 加速、体力消耗×${mvSpec.staMult}，战时解构力场出力提升`,
     };
 
     const move = statData['技能']?.['质形重构·瞬息解构'];
     if (move) {
-        const newPower = clamp(18 + newTier * 8, 20, 65);
         move.level = newTier;
-        move.tags = upsertTagPrefix(move.tags, '威力: ', newPower);
-        move.tags = upsertTagPrefix(move.tags, '攻击: ', newPower);
+        move.cost = mvSpec.cost;
+        let nextTags = Array.isArray(move.tags)
+            ? move.tags.filter((t) => t && t !== '扩展异能' && t !== '质形重构' && t !== '衍生自:')
+            : [];
+        if (!nextTags.some((t) => String(t).startsWith('衍生自:'))) {
+            nextTags.push(`衍生自:${mrKey}`);
+        }
+        nextTags = upsertTagPrefix(nextTags, '有效距离: ', mvSpec.dist);
+        nextTags = upsertTagPrefix(nextTags, '威力: ', mvSpec.power);
+        nextTags = upsertTagPrefix(nextTags, '攻击: ', mvSpec.power);
+        move.tags = nextTags;
+        move.effects = {
+            ...(move.effects && typeof move.effects === 'object' ? move.effects : {}),
+            '质形重构·瞬息解构': mvSpec.effectText,
+        };
     }
 
-    const msg = `消耗 ${cost} 通用经验，扩展异能【质形重构】进化至 ${newTier} 阶（${attrMod}）！`;
+    const spNote = gainedParts.length > 0 ? `SPECIAL ${gainedParts.join('、')}` : 'SPECIAL 已达上限';
+    const msg = `消耗 ${cost} 通用经验，扩展异能【质形重构】进化至 ${newTier} 阶（${spNote}，炼制 ${mvSpec.speedMult}x 加速）！`;
     addLog(sysState, 'skill', msg);
-    pushPendingAction(sysState, `宿主消耗 ${cost} 通用经验将【质形重构】异能进化至 ${newTier} 阶`);
-    return { ok: true, newTier, attrMod, cost, message: msg };
+    pushPendingAction(sysState, `宿主消耗 ${cost} 通用经验将【质形重构】异能进化至 ${newTier} 阶（${spNote}，炼制速度 ${mvSpec.speedMult}x）`);
+    return { ok: true, newTier, attrMod, gainedParts, speedMult: mvSpec.speedMult, cost, message: msg };
 }
 
 // ==================== 反向联动：变量 AI 任务/成就进度双向同步 ====================

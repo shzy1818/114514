@@ -103,6 +103,7 @@ let bagFilter = '全部';
 let craftUseMaterial = false;
 let lastGachaResults = [];
 let subApiBusy = false;
+let mvuTransferBusy = false;
 let showSubApiKey = false;
 let subApiTestStatus = null; // { ok: boolean, message: string } | null
 let shopSearchStatus = null; // { ok: boolean, message: string } | null
@@ -995,7 +996,7 @@ function renderBagTab(state) {
             <div class="wns-filter-group">
                 ${bagTabs.map((b) => `<button class="wns-btn ${bagFilter === b ? 'gold' : ''}" data-action="filter-bag" data-filter="${escapeHtml(b)}">${escapeHtml(b)}</button>`).join('')}
             </div>
-            ${hasMvu && state.inventory.length > 0 ? `<button class="wns-btn emerald" data-action="mvu-transfer-all-bag" title="将系统背包里的物资与装备直接移入末世生存终端 /物品 栏">📦 一键全部移入终端背包</button>` : ''}
+            ${hasMvu && state.inventory.length > 0 ? `<button class="wns-btn emerald" data-action="mvu-transfer-all-bag" ${mvuTransferBusy ? 'disabled' : ''} title="将系统背包里的物资与装备直接移入末世生存终端 /物品 栏">${mvuTransferBusy ? '转移中...' : '📦 一键全部移入终端背包'}</button>` : ''}
         </div>
 
         ${filtered.length === 0 ? `<div class="wns-card"><div class="wns-muted">当前分类下暂无物品。快去轮回检索商城或转动幸运轮盘获取装备、义体、载具与图纸吧！</div></div>` : `
@@ -1018,8 +1019,8 @@ function renderBagTab(state) {
                             ${bonusHtml ? `<div class="wns-bonus-row">${bonusHtml}</div>` : ''}
                             <div style="margin-top:auto;display:flex;gap:6px;flex-wrap:wrap;">
                                 ${hasMvu && !isBpOrSk ? `
-                                    ${isEquip ? `<button class="wns-btn emerald" data-action="mvu-transfer-equip" data-id="${it.id}" title="直接转移并穿戴/挂载至终端装备栏（旧装备自动退回终端背包）">🛡️ 移入终端装备栏</button>` : ''}
-                                    <button class="wns-btn" data-action="mvu-transfer-bag" data-id="${it.id}" title="直接转移进末世生存终端 /物品 背包并从系统背包移出">📦 移入终端背包</button>
+                                    ${isEquip ? `<button class="wns-btn emerald" data-action="mvu-transfer-equip" data-id="${it.id}" ${mvuTransferBusy ? 'disabled' : ''} title="直接转移并穿戴/挂载至终端装备栏（旧装备自动退回终端背包）">🛡️ 移入终端装备栏</button>` : ''}
+                                    <button class="wns-btn" data-action="mvu-transfer-bag" data-id="${it.id}" ${mvuTransferBusy ? 'disabled' : ''} title="直接转移进末世生存终端 /物品 背包并从系统背包移出">📦 移入终端背包</button>
                                 ` : ''}
                                 ${(!hasMvu || !isEquip || isBpOrSk) ? `<button class="wns-btn ${it.equipped ? 'rose' : (isBpOrSk ? 'emerald' : 'gold')}" data-action="use-item" data-id="${it.id}">${escapeHtml(btnLabel)}</button>` : ''}
                             </div>
@@ -1545,49 +1546,65 @@ async function handleModalClick(e) {
         }
         case 'mvu-transfer-equip':
         case 'mvu-transfer-bag': {
+            if (mvuTransferBusy) return;
             const ctx = getSTContext();
             const rec = findLatestMvuRecord(ctx);
             if (!rec?.bundle?.stat_data) {
                 showToast('未检测到《缄默之秋3.5》MVU 数据。', '【MVU 提示】');
                 return;
             }
-            const res = transferItemToMvu(rec.bundle.stat_data, state, target.dataset.id, {
-                target: action === 'mvu-transfer-equip' ? 'equip' : 'bag',
-                deferDeduct: true,
-            });
-            if (res.ok) {
-                const committed = await commitMvuRecord(rec, ctx);
-                if (committed) {
-                    res.commitDeduct?.();
-                    showToast(res.message, '【物品已转移至终端】');
-                    needSave = true;
+            mvuTransferBusy = true;
+            renderModal();
+            try {
+                const liveState = getState();
+                const res = transferItemToMvu(rec.bundle.stat_data, liveState, target.dataset.id, {
+                    target: action === 'mvu-transfer-equip' ? 'equip' : 'bag',
+                    deferDeduct: true,
+                });
+                if (res.ok) {
+                    const committed = await commitMvuRecord(rec, ctx);
+                    if (committed) {
+                        res.commitDeduct?.();
+                        showToast(res.message, '【物品已转移至终端】');
+                        needSave = true;
+                    } else {
+                        showToast('写入终端 MVU 失败，已保护物品保留在系统背包中！', '【转移失败】');
+                    }
                 } else {
-                    showToast('写入终端 MVU 失败，已保护物品保留在系统背包中！', '【转移失败】');
+                    showToast(res.reason, '【转移提示】');
                 }
-            } else {
-                showToast(res.reason, '【转移提示】');
+            } finally {
+                mvuTransferBusy = false;
             }
             break;
         }
         case 'mvu-transfer-all-bag': {
+            if (mvuTransferBusy) return;
             const ctx = getSTContext();
             const rec = findLatestMvuRecord(ctx);
             if (!rec?.bundle?.stat_data) {
                 showToast('未检测到《缄默之秋3.5》MVU 数据。', '【MVU 提示】');
                 return;
             }
-            const res = transferAllBagItemsToMvu(rec.bundle.stat_data, state, { deferDeduct: true });
-            if (res.ok) {
-                const committed = await commitMvuRecord(rec, ctx);
-                if (committed) {
-                    res.commitDeduct?.();
-                    showToast(res.message, '【批量转移完成】');
-                    needSave = true;
+            mvuTransferBusy = true;
+            renderModal();
+            try {
+                const liveState = getState();
+                const res = transferAllBagItemsToMvu(rec.bundle.stat_data, liveState, { deferDeduct: true });
+                if (res.ok) {
+                    const committed = await commitMvuRecord(rec, ctx);
+                    if (committed) {
+                        res.commitDeduct?.();
+                        showToast(res.message, '【批量转移完成】');
+                        needSave = true;
+                    } else {
+                        showToast('写入终端 MVU 失败，已保护物品保留在系统背包中！', '【批量转移失败】');
+                    }
                 } else {
-                    showToast('写入终端 MVU 失败，已保护物品保留在系统背包中！', '【批量转移失败】');
+                    showToast(res.reason, '【转移提示】');
                 }
-            } else {
-                showToast(res.reason, '【转移提示】');
+            } finally {
+                mvuTransferBusy = false;
             }
             break;
         }
