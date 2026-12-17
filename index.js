@@ -34,6 +34,7 @@ import {
     extractPlotTriggerTags,
     addLog,
     uid,
+    getTitleEffect,
 } from './core.js';
 import {
     SUB_API_PROVIDERS,
@@ -86,6 +87,7 @@ import {
     materializeItemToMvu,
     materializeSkillToMvu,
     syncMvuCompletedTasks,
+    syncActiveTitleToMvu,
 } from './mvu_bridge.js';
 
 let activeTab = 'status';
@@ -531,9 +533,13 @@ function renderStatusTab(state) {
                 <div style="display:flex;align-items:center;gap:8px;margin-top:4px;flex-wrap:wrap;">
                     <span class="wns-muted">佩戴称号：</span>
                     <select class="wns-select" data-action="equip-title">
-                        ${state.titles.map((t) => `<option value="${escapeHtml(t)}" ${t === state.equippedTitle ? 'selected' : ''}>${escapeHtml(t)}</option>`).join('')}
+                        ${state.titles.map((t) => {
+                            const te = getTitleEffect(t);
+                            return `<option value="${escapeHtml(t)}" ${t === state.equippedTitle ? 'selected' : ''}>${escapeHtml(t)}（${escapeHtml(te.summary)}）</option>`;
+                        }).join('')}
                     </select>
                 </div>
+                <div class="wns-muted" style="color:var(--wns-gold);margin-top:4px;">✨ 当前称号效果：${escapeHtml(getTitleEffect(state.equippedTitle).summary)}</div>
             </div>
         </div>
 
@@ -736,7 +742,7 @@ function renderSkillsTab(state) {
                     const meta = RARITY_META[sk.rarity] || RARITY_META['普通'];
                     const maxLv = sk.maxLevel || 10;
                     const isMax = sk.level >= maxLv;
-                    const cost = getSkillUpgradeCost(sk);
+                    const cost = getSkillUpgradeCost(sk, state);
                     const canUp = !isMax && state.exp >= cost;
                     const linkedMvu = mvuSkillMap.get(sk.name);
                     return `
@@ -899,7 +905,9 @@ function renderShopTab(state) {
                 const meta = RARITY_META[item.rarity] || RARITY_META['普通'];
                 const bought = state.shopPurchaseCounts[item.id] || 0;
                 const soldOut = item.limit > 0 && bought >= item.limit;
-                const canBuy = !soldOut && state.points >= item.price;
+                const tEff = getTitleEffect(state.equippedTitle);
+                const finalPrice = tEff.shopDiscount > 0 ? Math.max(1, Math.round(item.price * (1 - tEff.shopDiscount))) : item.price;
+                const canBuy = !soldOut && state.points >= finalPrice;
                 const isCustom = state.customShopItems.some((c) => c.id === item.id);
                 const bonusHtml = formatAttrBonuses(item.attrBonuses);
                 return `
@@ -917,7 +925,7 @@ function renderShopTab(state) {
                         ${item.blueprintSpec ? `<div class="wns-muted" style="color:var(--wns-gold);">可制造：${escapeHtml(item.blueprintSpec.targetName)}（造价 ${item.blueprintSpec.craftCost} 点）</div>` : ''}
                         <div class="wns-card-header" style="margin-top:auto;">
                             <span class="wns-muted" style="color:var(--wns-gold);font-weight:700;">
-                                ${item.price} 点 ${item.limit > 0 ? `(限购 ${bought}/${item.limit})` : ''}
+                                ${finalPrice < item.price ? `<s>${item.price}</s> ${finalPrice}` : finalPrice} 点 ${item.limit > 0 ? `(限购 ${bought}/${item.limit})` : ''}
                             </span>
                             <button class="wns-btn gold" data-action="buy-item" data-id="${item.id}" ${canBuy ? '' : 'disabled'}>
                                 ${soldOut ? '已售罄' : '购买'}
@@ -2150,7 +2158,17 @@ async function handleModalChange(e) {
     if (target.dataset.action === 'equip-title') {
         const state = getState();
         state.equippedTitle = target.value;
-        addLog(state, 'system', `宿主切换佩戴称号为【${target.value}】。`);
+        const tEff = getTitleEffect(target.value);
+        addLog(state, 'system', `宿主切换佩戴称号为【${target.value}】（${tEff.summary}）。`);
+        const ctx = getSTContext();
+        const rec = findLatestMvuRecord(ctx);
+        if (rec?.bundle?.stat_data) {
+            const syncRes = syncActiveTitleToMvu(rec.bundle.stat_data, state);
+            if (syncRes.ok) {
+                await commitMvuRecord(rec, ctx);
+            }
+        }
+        showToast(`已佩戴称号【${target.value}】：${tEff.summary}`, '【称号切换生效】');
         await persistState();
         renderModal();
         return;

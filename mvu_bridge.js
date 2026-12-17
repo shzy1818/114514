@@ -3,7 +3,7 @@
  * 严格遵循角色卡内嵌 ZOD Schema 与世界书条目 11/12/13/14/31/591 规范。
  */
 
-import { addLog, pushPendingAction, checkAutoAchievements, applySystemTags } from './core.js';
+import { addLog, pushPendingAction, checkAutoAchievements, applySystemTags, getTitleEffect } from './core.js';
 
 export const JMZQ_SPECIAL_KEYS = [
     { key: 'S', name: '力量', desc: '负重上限、近战与投掷伤害、物理破坏' },
@@ -2407,4 +2407,31 @@ export function syncMvuVariableProgress(statData, sysState) {
 
     syncQuestsAndAchievementsToMvu(statData, sysState);
     return notifications;
+}
+
+export function syncActiveTitleToMvu(statData, sysState) {
+    if (!isJmzqStatData(statData)) return { ok: false, reason: '当前对话未检测到《缄默之秋3.5》MVU 数据' };
+    const titleName = String(sysState?.equippedTitle || '初醒宿主').trim();
+    const eff = getTitleEffect(titleName);
+    statData['特质'] = statData['特质'] || { 正面: [], 负面: [], 中性: [], 自定义: [], 自定义详情: {} };
+    const customList = Array.isArray(statData['特质']['自定义']) ? statData['特质']['自定义'] : [];
+    const customDetails = statData['特质']['自定义详情'] && typeof statData['特质']['自定义详情'] === 'object'
+        ? statData['特质']['自定义详情']
+        : {};
+
+    // 清除旧的 [系统称号]* 特质，避免切换称号时重复叠加
+    statData['特质']['自定义'] = customList.filter((k) => !String(k).startsWith('[系统称号]'));
+    for (const k of Object.keys(customDetails)) {
+        if (String(k).startsWith('[系统称号]')) delete customDetails[k];
+    }
+
+    const traitKey = `[系统称号]${eff.title}`;
+    statData['特质']['自定义'].push(traitKey);
+    customDetails[traitKey] = {
+        描述: `万界系统佩戴称号【${eff.title}】：${eff.summary}`,
+        属性修正: eff.mvuMod || 'L:1',
+        战斗常驻效果: eff.combatEffect || eff.summary,
+    };
+    statData['特质']['自定义详情'] = customDetails;
+    return { ok: true, title: eff.title, traitKey, effect: eff };
 }

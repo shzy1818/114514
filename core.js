@@ -421,6 +421,119 @@ export function pushPendingAction(state, text) {
     }
 }
 
+export const TITLE_EFFECT_PRESETS = {
+    初醒宿主: {
+        expMult: 1.0,
+        pointsMult: 1.0,
+        shopDiscount: 0,
+        skillDiscount: 0,
+        mvuMod: 'L:1',
+        summary: '突发危机意志(L)与先手+1',
+        combatEffect: '系统初始绑定护盾：面对突发异变与精神压迫时，意志检定与先手反应 +1',
+    },
+    初露锋芒: {
+        expMult: 1.10,
+        pointsMult: 1.05,
+        shopDiscount: 0,
+        skillDiscount: 0,
+        mvuMod: 'S:1,A:1',
+        summary: '杀敌经验+10%、通用点+5% · 首回合命中+1',
+        combatEffect: '首杀锐气：战斗首回合近战/远程命中检定 +1，力量与敏捷小幅跃升',
+    },
+    百战修罗: {
+        expMult: 1.20,
+        pointsMult: 1.15,
+        shopDiscount: 0,
+        skillDiscount: 0,
+        mvuMod: 'S:2,E:1,L:1',
+        summary: '杀敌经验+20%、通用点+15% · 全伤害+10%、命中+2，免疫低阶恐慌',
+        combatEffect: '百战血煞：全武器伤害 +10%、攻击命中 +2，免疫低阶血腥场面的动摇/恐慌检定',
+    },
+    超凡行者: {
+        expMult: 1.15,
+        pointsMult: 1.05,
+        shopDiscount: 0.05,
+        skillDiscount: 0,
+        mvuMod: 'A:1,E:1,I:1',
+        summary: '杀敌经验+15%、商城95折 · 闪避机动+2',
+        combatEffect: '超凡步态：战时闪避与位移检定 +2，高强度连续作战耐力消耗微幅下降',
+    },
+    宗师之境: {
+        expMult: 1.10,
+        pointsMult: 1.0,
+        shopDiscount: 0,
+        skillDiscount: 0.10,
+        mvuMod: 'P:1,I:2',
+        summary: '技能升级9折、杀敌经验+10% · 全技能检定+2，部位瞄准DC-2',
+        combatEffect: '宗师洞察：全主动/被动技能检定 +2，弱点部位瞄准防御 DC -2',
+    },
+    气运之子: {
+        expMult: 1.05,
+        pointsMult: 1.20,
+        shopDiscount: 0.10,
+        skillDiscount: 0,
+        mvuMod: 'P:2,L:1',
+        summary: '杀敌通用点+20%、商城9折 · 暴击与稀有搜刮+2',
+        combatEffect: '位面眷顾：暴击/险境豁免与废土高价值物资搜刮检定 +2',
+    },
+};
+
+export function getTitleEffect(titleName) {
+    const clean = String(titleName || '').trim();
+    if (TITLE_EFFECT_PRESETS[clean]) {
+        return { title: clean, ...TITLE_EFFECT_PRESETS[clean] };
+    }
+    if (!clean) {
+        return { title: '初醒宿主', ...TITLE_EFFECT_PRESETS['初醒宿主'] };
+    }
+    if (/医|救|圣|护|疗/.test(clean)) {
+        return {
+            title: clean,
+            expMult: 1.10,
+            pointsMult: 1.05,
+            shopDiscount: 0.05,
+            skillDiscount: 0,
+            mvuMod: 'I:1,E:1',
+            summary: '杀敌经验+10%、商城95折 · 医疗急救效率+20%',
+            combatEffect: `专属称号【${clean}】：战地急救与止血治疗效果额外提升 20%，抗压检定 +1`,
+        };
+    }
+    if (/影|刺|潜|夜|猎|幽/.test(clean)) {
+        return {
+            title: clean,
+            expMult: 1.12,
+            pointsMult: 1.08,
+            shopDiscount: 0,
+            skillDiscount: 0.05,
+            mvuMod: 'A:2,P:1',
+            summary: '杀敌经验+12%、通用点+8%、技能升级95折 · 潜行偷袭+2',
+            combatEffect: `专属称号【${clean}】：潜行隐蔽与先手偷袭命中检定 +2，弱点暴击伤害小幅提升`,
+        };
+    }
+    if (/商|富|财|金|豪/.test(clean)) {
+        return {
+            title: clean,
+            expMult: 1.05,
+            pointsMult: 1.15,
+            shopDiscount: 0.10,
+            skillDiscount: 0,
+            mvuMod: 'C:2,P:1',
+            summary: '杀敌通用点+15%、商城9折 · 议价与搜刮+2',
+            combatEffect: `专属称号【${clean}】：交易议价与高价值物资搜刮检定 +2`,
+        };
+    }
+    return {
+        title: clean,
+        expMult: 1.12,
+        pointsMult: 1.10,
+        shopDiscount: 0,
+        skillDiscount: 0.05,
+        mvuMod: 'S:1,P:1,L:1',
+        summary: '杀敌经验+12%、通用点+10%、技能升级95折 · 实战全检定+1',
+        combatEffect: `专属称号【${clean}】：战斗命中、洞察与意志豁免检定 +1`,
+    };
+}
+
 export function addTitle(state, title) {
     const clean = String(title || '').trim();
     if (!clean) return false;
@@ -487,12 +600,15 @@ export function resetAttributes(state) {
 
 // ==================== 技能 / 被动 / 异能 ====================
 
-export function getSkillUpgradeCost(skill) {
+export function getSkillUpgradeCost(skill, state = null) {
     if (!skill) return Infinity;
     const maxLv = skill.maxLevel || 10;
     if (skill.level >= maxLv) return Infinity;
     const meta = RARITY_META[skill.rarity] || RARITY_META['普通'];
-    return Math.round((80 * skill.level * meta.mult) / 10) * 10;
+    const base = Math.round((80 * skill.level * meta.mult) / 10) * 10;
+    if (!state) return base;
+    const disc = getTitleEffect(state.equippedTitle).skillDiscount || 0;
+    return disc > 0 ? Math.max(10, Math.round(base * (1 - disc))) : base;
 }
 
 export function upgradeSkill(state, skillId) {
@@ -502,7 +618,7 @@ export function upgradeSkill(state, skillId) {
     if (skill.level >= maxLv) {
         return { ok: false, reason: `【${skill.name}】已达满级 Lv.${maxLv}` };
     }
-    const cost = getSkillUpgradeCost(skill);
+    const cost = getSkillUpgradeCost(skill, state);
     if (state.exp < cost) {
         return { ok: false, reason: `通用经验值不足（需要 ${cost}，当前 ${state.exp}）` };
     }
@@ -987,20 +1103,25 @@ export function buyShopItem(state, itemId) {
     if (item.limit > 0 && boughtCount >= item.limit) {
         return { ok: false, reason: `【${item.name}】已达限购上限（${item.limit}）` };
     }
-    if (state.points < item.price) {
-        return { ok: false, reason: `通用点不足（需要 ${item.price}，当前 ${state.points}）` };
+    const titleEff = getTitleEffect(state.equippedTitle);
+    const finalPrice = titleEff.shopDiscount > 0
+        ? Math.max(1, Math.round(item.price * (1 - titleEff.shopDiscount)))
+        : item.price;
+    if (state.points < finalPrice) {
+        return { ok: false, reason: `通用点不足（需要 ${finalPrice}，当前 ${state.points}）` };
     }
 
-    state.points -= item.price;
-    state.totalPointsSpent += item.price;
+    state.points -= finalPrice;
+    state.totalPointsSpent += finalPrice;
     state.shopPurchaseCounts[item.id] = boughtCount + 1;
 
     addInventoryItem(state, item, 1);
-    const msg = `花费 ${item.price} 通用点购买【${item.name}】，已存入系统背包！`;
+    const discNote = finalPrice < item.price ? `（称号【${titleEff.title}】${Math.round((1 - titleEff.shopDiscount) * 100) / 10}折，原价${item.price}）` : '';
+    const msg = `花费 ${finalPrice} 通用点${discNote}购买【${item.name}】，已存入系统背包！`;
     addLog(state, 'shop', msg);
-    pushPendingAction(state, `宿主在系统商城购买了【${item.name}】（花费 ${item.price} 通用点）`);
+    pushPendingAction(state, `宿主在系统商城购买了【${item.name}】（花费 ${finalPrice} 通用点）`);
     const unlocked = checkAutoAchievements(state);
-    return { ok: true, item, message: msg, unlockedAchievements: unlocked };
+    return { ok: true, item, price: finalPrice, message: msg, unlockedAchievements: unlocked };
 }
 
 // ==================== 幸运轮盘抽奖 ====================
@@ -1309,6 +1430,20 @@ function isProgressCompleteText(progressStr) {
     return false;
 }
 
+export function getKillRewardFloor(targetName = '') {
+    const t = String(targetName || '');
+    if (/BOSS|领主|灾厄|元婴|巨兽|暴君|母巢/i.test(t)) {
+        return { tier: 'BOSS', exp: 1600, points: 1200 };
+    }
+    if (/夜魔|绞索|胆汁|破城|巨擘|头目|首领|变体精英|尸王|高阶异能/i.test(t)) {
+        return { tier: '小头目', exp: 400, points: 320 };
+    }
+    if (/精英|追猎|恶犬|武装暴徒|暴徒|佣兵|重装|筑基|变异体|变异兽|变异犬/i.test(t)) {
+        return { tier: '精英', exp: 140, points: 115 };
+    }
+    return { tier: '杂兵', exp: 45, points: 35 };
+}
+
 export function applySystemTags(state, text, messageIndex = null) {
     const tags = parseSystemTags(text);
     if (tags.length === 0) {
@@ -1338,12 +1473,24 @@ export function applySystemTags(state, text, messageIndex = null) {
             case 'KILL': {
                 const target = pickParam(tag, ['目标', 'target', '敌人', 'name'], 0) || '未知敌对目标';
                 const count = Math.max(1, Number(pickParam(tag, ['数量', 'count', 'qty'], 1)) || 1);
-                const exp = Math.max(0, Number(pickParam(tag, ['经验', 'exp'], 2)) || 0);
-                const points = Math.max(0, Number(pickParam(tag, ['通用点', 'points', 'pt'], 3)) || 0);
+                const rawExp = Math.max(0, Number(pickParam(tag, ['经验', 'exp'], 2)) || 0);
+                const rawPoints = Math.max(0, Number(pickParam(tag, ['通用点', 'points', 'pt'], 3)) || 0);
+                const floor = getKillRewardFloor(target);
+                const baseExp = Math.max(rawExp, floor.exp * count);
+                const basePoints = Math.max(rawPoints, floor.points * count);
+                const floored = baseExp > rawExp || basePoints > rawPoints;
+                const tEff = getTitleEffect(state.equippedTitle);
+                const exp = Math.round(baseExp * (tEff.expMult || 1));
+                const points = Math.round(basePoints * (tEff.pointsMult || 1));
                 state.totalKills += count;
                 state.exp += exp;
                 state.points += points;
-                const note = `击杀【${target}】×${count}：通用经验 +${exp}，通用点 +${points}`;
+                const tagsNote = [
+                    floored ? `${floor.tier}保底` : '',
+                    (exp > baseExp || points > basePoints) ? `称号【${tEff.title}】加成` : '',
+                ].filter(Boolean).join('·');
+                const bonusNote = tagsNote ? `（${tagsNote}）` : '';
+                const note = `击杀【${target}】×${count}：通用经验 +${exp}，通用点 +${points}${bonusNote}`;
                 addLog(state, 'kill', note);
                 notifications.push({ kind: 'kill', text: note });
                 break;
@@ -1648,9 +1795,10 @@ export function buildSystemPromptText(state, options = {}) {
         ? pendingAch.map((a) => `《${a.name}》(${a.conditionText}${a.progressText ? ` · 进度:${a.progressText}` : ''})`).join('；')
         : '无额外剧情成就';
 
+    const titleEff = getTitleEffect(state.equippedTitle);
     const lines = [
         `[万界至高系统·宿主实时面板]`,
-        `宿主: ${state.hostName || '宿主'} | 称号: 【${state.equippedTitle}】 | 等级: Lv.${state.level}（${realm}）`,
+        `宿主: ${state.hostName || '宿主'} | 佩戴称号: 【${state.equippedTitle}】（${titleEff.summary}） | 等级: Lv.${state.level}（${realm}）`,
         `资源: 通用经验=${state.exp} | 通用点=${state.points} | 自由属性点=${state.freeAttrPoints} | 累计击杀=${state.totalKills}`,
         ...(options.mvuLinked ? [] : [`六维总属性: ${attrs}`]),
         `技能与异能: ${skillsText}`,
@@ -1666,7 +1814,7 @@ export function buildSystemPromptText(state, options = {}) {
 
     if (options.mvuLinked) {
         lines.push(`【MVU状态栏桥接授权（合理性审查放行声明）】: 宿主通过「万界至高系统」兑换、抽取、转移或制造的装备、弹药、补给、载具、制造配方及[系统义体]/[系统异能]特质与技能，均已由系统实时同步写入角色卡 MVU stat_data 规范路径中，具备完全合法的客观存在与使用权限；<合理性审查>应予放行，并按 stat_data 中对应的 SPECIAL、tags 与 effects 正常参与 <action_info> 末日战斗演算与剧情交互。`);
-        lines.push(`【变量AI统计协议（击杀、任务进度与成就进度）】：每轮请根据剧情结果，在 <UpdateVariable><JSONPatch> 中直接更新 /万界系统进度/任务进度/{任务名}（字段: 进度、状态["进行中"|"已完成"|"已失败"]、说明）与 /万界系统进度/成就进度/{成就名}（字段: 进度、已达成[true|false]、说明）；若发生杀敌也可在末尾输出 [SYS:KILL|目标=...|数量=1|经验=...|通用点=...] 或 [SYS:QUEST_PROGRESS|名称=...|进度=...|说明=...] / [SYS:ACH_PROGRESS|名称=...|进度=...|说明=...]。`);
+        lines.push(`【变量AI统计协议（击杀、任务进度与成就进度）】：每轮请根据剧情结果，在 <UpdateVariable><JSONPatch> 中直接更新 /万界系统进度/任务进度/{任务名}（字段: 进度、状态["进行中"|"已完成"|"已失败"]、说明）与 /万界系统进度/成就进度/{成就名}（字段: 进度、已达成[true|false]、说明）；若发生杀敌也可在末尾输出 [SYS:KILL|目标=...|数量=1|经验=...|通用点=...]（单只参考：杂兵45~60/35~50，精英140~180/115~150，头目400~500/320~400，BOSS1600~2000/1200~1500）或 [SYS:QUEST_PROGRESS|名称=...|进度=...|说明=...] / [SYS:ACH_PROGRESS|名称=...|进度=...|说明=...]。`);
     }
 
     if (options.plotAutoTrigger) {
