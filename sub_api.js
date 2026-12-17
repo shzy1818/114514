@@ -816,6 +816,7 @@ export function buildShopGenMessages(state, recentMessages, searchParams = {}, e
             '{"category":"主卡物品九分类","slot":"穿戴部位或空字符串","weight":单件重量KG,"emoji":"图标","tags":["按主卡规范填写标签"],"effects":{"招式或使用名":"[消耗: 攻击或动作: X] [目标类型] [有效距离: 层次(整数)] 机制效果"},"ammo_caliber":"仅热兵器/弓弩填写","ammo_max":仅热兵器/弓弩填写数字}',
             '注意：`单体(友方)` 本身已包含自身，严禁把 `自身` 与 `单体(友方)` 并列或用 `/` 拼接！',
             '【技能/异能商品量化铁律】：凡 `category` 为 `主动技能` / `被动技能` / `异能血统` 时，严禁只写纯文学空话！`desc` 与 `mvuSpec.effects` 必须包含具体可执行的量化机制数值（如命中/闪避/意志检定 `+X`、部位瞄准/豁免 DC `-X`、SAN/HP 伤害减免 `X%`、移动/掩体惩罚减半等）；其中被动技能 `mvuSpec` 须设 `skillType:"被动"`、`cost:""`、`tags:["关联属性: S|P|E|C|I|A|L","常驻被动"]`。',
+            '【制造图纸 mvuSpec 铁律】：凡 `category` 为 `制造图纸` 时，其 `mvuSpec` 必须填写**成品本身**的完整标准字段（`category` 为成品的合法九分类，`slot, weight, emoji, tags, effects, ammo_caliber, ammo_max`），并附带 `arcMaterials:[{"材料":"19类概念材料之一","KG":数字}]`（仅限：土壤,石材,木材,普通金属,贵金属,特种金属,纤维,布料,皮革,玻璃,橡胶,塑料,燃料,化学品,火药,电子元件,陶瓷,生物质,水）。',
         ].join('\n')
         : '';
 
@@ -862,6 +863,7 @@ export function buildGachaForgeMessages(state, slots = [], { themeLabel = '诸�
             worldbookRules,
             '请在每个奖品 JSON 中附带 `mvuSpec`（`category, slot, weight, emoji, tags, effects, ammo_caliber, ammo_max`），严格对齐主卡词条规范；注意 `单体(友方)` 已包含自身，禁止与 `自身` 并列或用 `/` 拼接。',
             '若奖品为「主动技能 / 被动技能 / 异能血统」，严禁只写空洞文学描述！`desc` 与 `mvuSpec.effects` 必须写明具体量化数值（命中/意志/闪避 `+X`、DC `-X`、SAN/HP 减免 `X%` 等），被动技能须填 `skillType:"被动"`、`cost:""`、`tags:["关联属性: X","常驻被动"]`。',
+            '若奖品为「制造图纸」，`mvuSpec` 须直接填写**成品本身**的完整规格，并附带 `arcMaterials:[{"材料":"19类概念材料之一","KG":数字}]`。',
         ].join('\n')
         : '';
 

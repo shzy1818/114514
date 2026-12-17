@@ -797,6 +797,15 @@ export function normalizeMvuSpec(rawSpec) {
     if (typeof rawSpec.skillType === 'string' && rawSpec.skillType.trim()) {
         out.skillType = rawSpec.skillType.trim();
     }
+    if (Array.isArray(rawSpec.arcMaterials)) {
+        const mats = rawSpec.arcMaterials
+            .map((m) => ({
+                材料: String(m?.['材料'] || m?.name || '').trim(),
+                KG: Number(m?.KG ?? m?.kg) || 0,
+            }))
+            .filter((m) => m.材料 && m.KG > 0);
+        if (mats.length > 0) out.arcMaterials = mats;
+    }
     return Object.keys(out).length > 0 ? out : null;
 }
 

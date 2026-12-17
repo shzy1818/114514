@@ -1526,14 +1526,15 @@ export function materializeItemToMvu(statData, item, { qty = 1, forceBag = false
     }
 
 function inferArcBlueprintMaterials(targetName, targetCategory, desc, scale = 1) {
-    const text = `${targetName || ''} ${desc || ''}`;
+    const nm = String(targetName || '');
+    const text = `${nm} ${desc || ''}`;
     const cat = String(targetCategory || '');
     const mult = clamp(scale, 1, 3);
-    let genericCategory = '系统造物';
+    let genericCategory = '工具零件';
     let materials;
 
-    if (cat === '载具机甲' || /车|摩托|机甲|坦克|艇|飞/.test(text)) {
-        genericCategory = '机动载具';
+    if (cat === '载具机甲' || /车|摩托|机甲|坦克|艇|飞/.test(nm)) {
+        genericCategory = '工具零件';
         materials = [
             { 材料: '普通金属', KG: Math.round(45 * mult * 10) / 10 },
             { 材料: '特种金属', KG: Math.round(12 * mult * 10) / 10 },
@@ -1542,50 +1543,66 @@ function inferArcBlueprintMaterials(targetName, targetCategory, desc, scale = 1)
             { 材料: '电子元件', KG: Math.round(2.5 * mult * 10) / 10 },
             { 材料: '玻璃', KG: 4 },
         ];
-    } else if (cat === '义体改造' || /义体|神经|植入|芯片|外骨骼/.test(text)) {
-        genericCategory = '义体组件';
+    } else if (cat === '义体改造' || /义体|神经|植入|芯片|外骨骼/.test(nm)) {
+        genericCategory = '工具零件';
         materials = [
             { 材料: '特种金属', KG: Math.round(1.5 * mult * 10) / 10 },
             { 材料: '电子元件', KG: Math.round(1.0 * mult * 10) / 10 },
             { 材料: '塑料', KG: 0.5 },
             { 材料: '生物质', KG: 0.5 },
         ];
-    } else if (/枪|步枪|手枪|霰弹|狙击|冲锋|火炮|电磁|脉冲|激光|弩/.test(text)) {
-        genericCategory = '热兵器·枪械';
+    } else if (/手雷|手榴弹|震撼弹|闪光弹|震爆弹|烟雾弹|催泪弹|燃烧瓶|地雷|炸药|破片|引信/.test(text)) {
+        genericCategory = '武器弹药';
+        materials = [
+            { 材料: '普通金属', KG: 0.25 },
+            { 材料: '火药', KG: 0.15 },
+            { 材料: '化学品', KG: 0.08 },
+            { 材料: '塑料', KG: 0.07 },
+        ];
+    } else if (/枪|步枪|手枪|霰弹|狙击|冲锋|火炮|电磁|脉冲|激光|弩/.test(nm)) {
+        genericCategory = '武器弹药';
         materials = [
             { 材料: '普通金属', KG: Math.round(1.8 * mult * 10) / 10 },
             { 材料: '特种金属', KG: Math.round(1.0 * mult * 10) / 10 },
             { 材料: '塑料', KG: 0.6 },
             ...(/电磁|脉冲|激光|能量/.test(text) ? [{ 材料: '电子元件', KG: 0.8 }] : []),
         ];
-    } else if (/刀|剑|刃|斧|矛|棍|锤|匕首/.test(text)) {
-        genericCategory = '冷兵器·近战';
+    } else if (/刀|剑|刃|斧|矛|棍|锤|匕首|撬棍/.test(nm)) {
+        genericCategory = '武器弹药';
         materials = [
             { 材料: '普通金属', KG: 1.5 },
             { 材料: '特种金属', KG: Math.round(0.8 * mult * 10) / 10 },
         ];
-    } else if (/甲|头盔|护|服|靴|背包|盾/.test(text)) {
-        genericCategory = '战术防具';
+    } else if (/甲|头盔|护|服|靴|背包|盾/.test(nm)) {
+        genericCategory = '护甲衣物';
         materials = [
             { 材料: '布料', KG: 1.2 },
             { 材料: '特种金属', KG: Math.round(1.2 * mult * 10) / 10 },
             { 材料: '塑料', KG: 0.8 },
         ];
-    } else if (cat === '装备配件' || /瞄具|消音|配件|模组|握把|弹匣/.test(text)) {
-        genericCategory = '装备配件';
+    } else if (cat === '装备配件' || /瞄具|消音|配件|模组|握把|弹匣/.test(nm)) {
+        genericCategory = '工具零件';
         materials = [
             { 材料: '普通金属', KG: 0.4 },
             { 材料: '塑料', KG: 0.2 },
             { 材料: '电子元件', KG: 0.2 },
         ];
-    } else if (/药|剂|针|水|食|补给/.test(text)) {
-        genericCategory = '医疗补给';
+    } else if (/药|剂|针|绷带|止血|消毒|胶囊/.test(nm)) {
+        genericCategory = '医疗药品';
         materials = [
-            { 材料: '生物质', KG: 0.5 },
-            { 材料: '水', KG: 0.3 },
-            { 材料: '塑料', KG: 0.1 },
+            { 材料: '生物质', KG: 0.2 },
+            { 材料: '化学品', KG: 0.05 },
+            { 材料: '塑料', KG: 0.05 },
+        ];
+    } else if (/水|口粮|罐头|饼干|食物|面/.test(nm)) {
+        genericCategory = '食物与水';
+        materials = [
+            { 材料: '生物质', KG: 0.3 },
+            { 材料: '水', KG: 0.2 },
+            { 材料: '塑料', KG: 0.05 },
         ];
     } else {
+        genericCategory = '工具零件';
         materials = [
             { 材料: '普通金属', KG: 1.5 },
             { 材料: '特种金属', KG: 0.8 },
@@ -1602,7 +1619,32 @@ function inferArcBlueprintMaterials(targetName, targetCategory, desc, scale = 1)
         const spec = item.blueprintSpec || {};
         const targetName = spec.targetName || item.name.replace(/(制造)?(图纸|蓝图|设计图|配方)$/g, '').trim() || `${item.name}·成品`;
         const isVeh = spec.targetCategory === '载具机甲';
-        const arcMeta = inferArcBlueprintMaterials(targetName, spec.targetCategory, item.desc, scale);
+        const fallbackMeta = inferArcBlueprintMaterials(targetName, spec.targetCategory, item.desc, scale);
+        const rawSpec = item.mvuSpec && typeof item.mvuSpec === 'object' ? item.mvuSpec : null;
+        const specMaterials = Array.isArray(rawSpec?.arcMaterials) && rawSpec.arcMaterials.length > 0
+            ? rawSpec.arcMaterials.map((m) => ({ 材料: String(m['材料'] || '').trim(), KG: Number(m.KG) || 0 })).filter((m) => m.材料 && m.KG > 0)
+            : [];
+        const finalMaterials = specMaterials.length > 0 ? specMaterials : fallbackMeta.materials;
+        const finalWeight = rawSpec?.weight && Number(rawSpec.weight) > 0
+            ? Number(rawSpec.weight)
+            : Math.round(finalMaterials.reduce((s, m) => s + (Number(m.KG) || 0), 0) * 1000) / 1000;
+        const finalCategory = MVU_VALID_ITEM_CATEGORIES.includes(rawSpec?.category)
+            ? rawSpec.category
+            : fallbackMeta.genericCategory;
+
+        let savedMvuSpec = null;
+        if (rawSpec) {
+            const { tags: cleanTags, effects: cleanEffects } = sanitizeMvuTagsAndEffects(rawSpec.tags, rawSpec.effects);
+            savedMvuSpec = {
+                category: finalCategory,
+                slot: MVU_VALID_SLOTS.includes(rawSpec.slot) ? rawSpec.slot : '',
+                weight: finalWeight,
+                emoji: rawSpec.emoji || '',
+                tags: cleanTags,
+                effects: cleanEffects,
+                ...(rawSpec.ammo_caliber ? { ammo_caliber: rawSpec.ammo_caliber, ammo_max: Number(rawSpec.ammo_max) || 10 } : {}),
+            };
+        }
 
         statData['可制造'] = statData['可制造'] || { '科技树进度': 0, '科技树': {}, '产物': {}, '预审配方': {} };
         statData['可制造']['产物'] = statData['可制造']['产物'] || {};
@@ -1618,14 +1660,14 @@ function inferArcBlueprintMaterials(targetName, targetCategory, desc, scale = 1)
             '耗时分钟': 30,
             '体力消耗': 8,
             '产出类型': isVeh ? '载具' : '物品',
-            '产出类别': isVeh ? '载具' : '工具零件',
+            '产出类别': isVeh ? '载具' : finalCategory,
             '产出品质': quality,
             '产出名称': targetName,
             '产出数量': 1,
             '描述': `【系统图纸】${item.desc}`,
             '产出描述': item.desc,
             '配方提示': '来自万界至高系统的制造蓝图',
-            '重量': arcMeta.totalKg,
+            '重量': finalWeight,
         };
 
         const hasArcPower = Boolean(
@@ -1636,13 +1678,14 @@ function inferArcBlueprintMaterials(targetName, targetCategory, desc, scale = 1)
         if (hasArcPower) {
             statData['图谱库'] = statData['图谱库'] || {};
             statData['图谱库'][targetName] = {
-                '通用品类': arcMeta.genericCategory,
-                '材料': arcMeta.materials,
-                '产出属性': `${arcMeta.genericCategory}｜${quality}品质｜${arcMeta.totalKg}KG｜完整度100｜${item.desc || '系统图纸收录'}`,
+                '通用品类': finalCategory,
+                '材料': finalMaterials,
+                '产出属性': `${finalCategory}｜${quality}品质｜${finalWeight}KG｜完整度100｜${item.desc || '系统图纸收录'}`,
                 '来源': '图纸收录',
                 '品质': quality,
                 '产出数量': 1,
                 '获得时间': statData['环境']?.['时间'] || '系统研读',
+                ...(savedMvuSpec ? { mvuSpec: savedMvuSpec } : {}),
             };
             return {
                 ok: true,
