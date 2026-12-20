@@ -14,7 +14,7 @@ export const DEFAULT_SUB_API_SETTINGS = {
     allowPlotAutoTrigger: true,
     wbBindEnabled: true,
     wbBoundName: '',
-    wbRuleKeywords: '词条规范,生成规则,战斗协议,物品九分类,武器防具,战术招式',
+    wbRuleKeywords: '数值总表,词条规范,生成规则,战斗协议,物品九分类,武器防具,战术招式',
     extraPrompt: '',
     cachedModels: [],
 };
@@ -73,7 +73,7 @@ export function clearWorldbookRuleCache() {
     wbRulesCache.clear();
 }
 
-export function extractWorldbookRuleContext(entries, { keywords = DEFAULT_SUB_API_SETTINGS.wbRuleKeywords, maxChars = 6500 } = {}) {
+export function extractWorldbookRuleContext(entries, { keywords = DEFAULT_SUB_API_SETTINGS.wbRuleKeywords, maxChars = 16000 } = {}) {
     const rawList = Array.isArray(entries)
         ? entries
         : (entries && typeof entries === 'object' ? Object.values(entries) : []);
@@ -99,8 +99,17 @@ export function extractWorldbookRuleContext(entries, { keywords = DEFAULT_SUB_AP
         if (/ItemSchema|WeaponSchema|SkillSchema|\[消耗\s*:|有效距离\s*:|物品九分类/.test(content)) {
             score += 8;
         }
+        if (/数值总表|核心数值/.test(comment)) score += 100;
         if (score > 0) {
-            scored.push({ score, comment, content });
+            let finalContent = content;
+            if (content.length > 4000 && !/数值总表|核心数值|词条规范/.test(comment)) {
+                finalContent = content
+                    .split('\n')
+                    .filter((line) => /^[#<]/.test(line.trim()) || /攻击|防御|穿透|伤害|有效距离|消耗|tags|effects|标签|词条|物品|武器|护甲|防具|累赘|理化毁灭|口径|弹容|载具/.test(line))
+                    .join('\n')
+                    .slice(0, 3000);
+            }
+            scored.push({ score, comment, content: finalContent });
         }
     }
 
@@ -723,7 +732,7 @@ export function formatMvuDigestBlock(mvuDigest) {
         '[《缄默之秋3.5》当前角色卡 MVU 实时状态]',
         `世界阶段: ${mvuDigest.worldPhase} | 时间: ${mvuDigest.time} | 地点: ${mvuDigest.location}`,
         `威胁/噪音: ${mvuDigest.threat} / ${mvuDigest.noise} | 负重: ${l.weight}/${l.maxWeight}kg(${l.tier})`,
-        `SPECIAL(-10~10): S:${sp.S} P:${sp.P} E:${sp.E} C:${sp.C} I:${sp.I} A:${sp.A} L:${sp.L}`,
+        `SPECIAL(无上限): S:${sp.S} P:${sp.P} E:${sp.E} C:${sp.C} I:${sp.I} A:${sp.A} L:${sp.L}`,
         `生存核心: 生命${c.hp}/${c.hpMax} 体力${c.stamina}/${c.staminaMax} 精神${c.sanity}/${c.sanityMax} 饱食${c.hunger} 饱水${c.thirst} COVID-30感染${c.infection}% 卫生${c.hygiene}`,
         `当前主/副手武装: ${mvuDigest.mainHand || '空手'} / ${mvuDigest.offHand || '无'} | 载具: ${mvuDigest.vehicles?.length ? mvuDigest.vehicles.join('、') : '无'}`,
         `卡内已有技能: ${skText}`,
@@ -767,11 +776,17 @@ export function buildTurnJudgeMessages(state, recentMessages, extraPrompt = '', 
     ];
 }
 
-export function buildQuestGenMessages(state, recentMessages, userHint = '', extraPrompt = '', mvuDigest = null) {
+export function buildQuestGenMessages(state, recentMessages, userHint = '', extraPrompt = '', mvuDigest = null, worldbookRules = '') {
+    const wbSection = buildWorldbookMvuSection(worldbookRules);
     const sysPrompt = [
         '你是「万界至高系统」的任务发布中枢。请结合宿主当前实力与最新剧情处境，发布 1~2 个契合当前局势的新任务。',
-        '严格仅输出 [SYS:QUEST_NEW|...] 标签（每条独立一行），奖励需与当前宿主等级匹配。',
-        SYS_TAG_SPEC,
+        `可选奖励物品分类（必须严格从中选择）：${ITEM_CATEGORIES.join('、')}`,
+        '【输出格式铁律】：严格仅输出一个纯 JSON 数组（不要任何解释文字），每个任务元素格式如下：',
+        worldbookRules
+            ? '{"name":"任务名","type":"主线/支线/隐藏/紧急","desc":"具体可判定的目标描述","exp":数字,"points":数字,"attrPoints":0,"items":[{"name":"奖励物品名","category":"系统分类","rarity":"普通/精良/稀有/史诗/传说/神话","count":1,"desc":"外观与实战效果描述","attrBonuses":{},"mvuSpec":{"category":"主卡九分类","slot":"","weight":0.5,"emoji":"📦","tags":[],"effects":{},"ammo_caliber":"","ammo_max":0},"targetName":"仅制造图纸填写","targetCategory":"仅制造图纸填写","targetDesc":"仅制造图纸填写：成品本身的外观与实战效果介绍","craftCost":0}]}'
+            : '{"name":"任务名","type":"主线/支线/隐藏/紧急","desc":"具体可判定的目标描述","exp":数字,"points":数字,"attrPoints":0,"items":[{"name":"奖励物品名","category":"系统分类","rarity":"普通/精良/稀有/史诗/传说/神话","count":1,"desc":"外观与实战效果描述","attrBonuses":{}}]}',
+        '说明：奖励需与当前宿主等级匹配；若任务只给经验/通用点/属性点，可将 `items` 设为 `[]`；若包含奖励物品，每件都必须填写完整 `category`、`rarity`、`desc`（绑定世界书时必须附带完整 `mvuSpec`）。',
+        wbSection,
         extraPrompt ? `【用户补充要求】：${extraPrompt}` : '',
     ].filter(Boolean).join('\n');
 
@@ -788,6 +803,31 @@ export function buildQuestGenMessages(state, recentMessages, userHint = '', extr
         { role: 'system', content: sysPrompt },
         { role: 'user', content: userContent },
     ];
+}
+
+const SCIFI_FANTASY_STAT_SCALE_RULE = [
+    '【分级数值标尺（现实基准 + 科幻/魔幻破限）】：',
+    '1. 现实/常规军民装备（普通~稀有常规枪械、冷兵器、防弹衣、普通车辆）仍以《核心数值总表》为基准；',
+    '2. 科幻 / 魔幻 / 超凡 / 全身动力甲 / 能量武器 / 机甲载具（尤其是稀有以上及史诗/传说/神话品质）**不受现实单件军备上限（如躯干防 35、步枪攻 62、冷兵器攻 44）束缚**，按科技/超凡代差与覆盖部位扩宽取值：',
+    '   - 单件科幻/魔幻护甲：躯干防御 `40~95`、头部 `24~55`、腿部 `22~50`、四肢 `12~30`；',
+    '   - 全身动力甲 / 外骨骼战甲 / 纳米战衣 / 魔导重铠（多部位覆盖）：主部位躯干防御按全身综合防护给到 稀有 `45~65`、史诗 `65~100`、传说 `100~160`、神话 `160~260`，防咬/防感染可达 `90%~100%`，并可附带动力助推降低累赘（`cumbersomeness` `2~6`）与负重加成（`carry_bonus` `10~60`）；',
+    '   - 科幻/魔幻远程武器（等离子/激光/电磁轨炮/伽马/魔导炮/概念武器）：稀有 `70~115`、史诗 `110~180`、传说 `180~280`、神话 `280~480`，穿透 `35%~90%`（高阶重炮/能量武器可带 `理化毁灭`）；',
+    '   - 科幻/魔幻近战武器（高频震动刃/光剑/链锯剑/附魔神兵/规则刃）：稀有 `45~75`、史诗 `75~130`、传说 `130~220`、神话 `220~380`，穿透 `20%~75%`；',
+    '   - 科幻/魔幻载具与机甲：耐久 `2500~15000`、车防 `90~350`、冲撞 `160~450`。',
+].join('\n');
+
+function buildWorldbookMvuSection(worldbookRules) {
+    if (!worldbookRules) return '';
+    return [
+        '=== 【已绑定主卡世界书规范（必须严格遵守）】 ===',
+        worldbookRules,
+        '【mvuSpec 预生成要求】：请在每件物品 JSON 中附带 `mvuSpec` 对象，使其在进入系统背包时即完全符合上述主卡世界书规范：',
+        '{"category":"主卡物品九分类","slot":"穿戴部位或空字符串","weight":单件重量KG,"emoji":"图标","tags":["按主卡规范填写标签"],"effects":{"招式或使用名":"[消耗: 攻击或动作: X] [目标类型] [有效距离: 层次(整数)] 机制效果"},"ammo_caliber":"仅热兵器/弓弩填写","ammo_max":仅热兵器/弓弩填写数字}',
+        '注意：`单体(友方)` 本身已包含自身，严禁把 `自身` 与 `单体(友方)` 并列或用 `/` 拼接！若装备同时覆盖多个身体部位（如全身动力甲/防化服/连体护甲/全覆式头盔），`slot` 填主部位并在 `tags` 中加 `"覆盖部位: 部位1/部位2/..."`。',
+        '【技能/异能商品量化铁律】：凡 `category` 为 `主动技能` / `被动技能` / `异能血统` 时，严禁只写纯文学空话！`desc` 与 `mvuSpec.effects` 必须包含具体可执行的量化机制数值（如命中/闪避/意志检定 `+X`、部位瞄准/豁免 DC `-X`、SAN/HP 伤害减免 `X%`、移动/掩体惩罚减半等）；其中被动技能 `mvuSpec` 须设 `skillType:"被动"`、`cost:""`、`tags:["关联属性: S|P|E|C|I|A|L","常驻被动"]`。其中「异能血统」的 `desc` 必须直接写明核心能力机制、具体量化效果与触发/消耗条件（严禁只写背景故事），并在 `mvuSpec.effects` 中给出完整招式或常驻效果。',
+        '【制造图纸 mvuSpec 铁律】：凡 `category` 为 `制造图纸` 时，其 `mvuSpec` 必须填写**成品本身**的完整标准字段（`category` 为成品的合法九分类，`slot, weight, emoji, tags, effects, ammo_caliber, ammo_max`），并附带 `arcMaterials:[{"材料":"19类概念材料之一","KG":数字}]`（仅限：土壤,石材,木材,普通金属,贵金属,特种金属,纤维,布料,皮革,玻璃,橡胶,塑料,燃料,化学品,火药,电子元件,陶瓷,生物质,水）。另须填写 `targetDesc`：成品本身的外观与效果介绍；`desc` 只写图纸本身。',
+        SCIFI_FANTASY_STAT_SCALE_RULE,
+    ].join('\n');
 }
 
 export function buildShopGenMessages(state, recentMessages, searchParams = {}, extraPrompt = '', mvuDigest = null, worldbookRules = '') {
@@ -814,9 +854,10 @@ export function buildShopGenMessages(state, recentMessages, searchParams = {}, e
             worldbookRules,
             '【mvuSpec 预生成要求】：请在每件商品 JSON 中附带 `mvuSpec` 对象，使其在进入系统背包时即完全符合上述主卡世界书规范：',
             '{"category":"主卡物品九分类","slot":"穿戴部位或空字符串","weight":单件重量KG,"emoji":"图标","tags":["按主卡规范填写标签"],"effects":{"招式或使用名":"[消耗: 攻击或动作: X] [目标类型] [有效距离: 层次(整数)] 机制效果"},"ammo_caliber":"仅热兵器/弓弩填写","ammo_max":仅热兵器/弓弩填写数字}',
-            '注意：`单体(友方)` 本身已包含自身，严禁把 `自身` 与 `单体(友方)` 并列或用 `/` 拼接！',
-            '【技能/异能商品量化铁律】：凡 `category` 为 `主动技能` / `被动技能` / `异能血统` 时，严禁只写纯文学空话！`desc` 与 `mvuSpec.effects` 必须包含具体可执行的量化机制数值（如命中/闪避/意志检定 `+X`、部位瞄准/豁免 DC `-X`、SAN/HP 伤害减免 `X%`、移动/掩体惩罚减半等）；其中被动技能 `mvuSpec` 须设 `skillType:"被动"`、`cost:""`、`tags:["关联属性: S|P|E|C|I|A|L","常驻被动"]`。',
-            '【制造图纸 mvuSpec 铁律】：凡 `category` 为 `制造图纸` 时，其 `mvuSpec` 必须填写**成品本身**的完整标准字段（`category` 为成品的合法九分类，`slot, weight, emoji, tags, effects, ammo_caliber, ammo_max`），并附带 `arcMaterials:[{"材料":"19类概念材料之一","KG":数字}]`（仅限：土壤,石材,木材,普通金属,贵金属,特种金属,纤维,布料,皮革,玻璃,橡胶,塑料,燃料,化学品,火药,电子元件,陶瓷,生物质,水）。',
+            '注意：`单体(友方)` 本身已包含自身，严禁把 `自身` 与 `单体(友方)` 并列或用 `/` 拼接！若装备同时覆盖多个身体部位（如全身动力甲/防化服/连体护甲/全覆式头盔），`slot` 填主部位并在 `tags` 中加 `"覆盖部位: 部位1/部位2/..."`。',
+            '【技能/异能商品量化铁律】：凡 `category` 为 `主动技能` / `被动技能` / `异能血统` 时，严禁只写纯文学空话！`desc` 与 `mvuSpec.effects` 必须包含具体可执行的量化机制数值（如命中/闪避/意志检定 `+X`、部位瞄准/豁免 DC `-X`、SAN/HP 伤害减免 `X%`、移动/掩体惩罚减半等）；其中被动技能 `mvuSpec` 须设 `skillType:"被动"`、`cost:""`、`tags:["关联属性: S|P|E|C|I|A|L","常驻被动"]`。其中「异能血统」的 `desc` 必须直接写明核心能力机制、具体量化效果与触发/消耗条件（严禁只写背景故事），并在 `mvuSpec.effects` 中给出完整招式或常驻效果。',
+            '【制造图纸 mvuSpec 铁律】：凡 `category` 为 `制造图纸` 时，其 `mvuSpec` 必须填写**成品本身**的完整标准字段（`category` 为成品的合法九分类，`slot, weight, emoji, tags, effects, ammo_caliber, ammo_max`），并附带 `arcMaterials:[{"材料":"19类概念材料之一","KG":数字}]`（仅限：土壤,石材,木材,普通金属,贵金属,特种金属,纤维,布料,皮革,玻璃,橡胶,塑料,燃料,化学品,火药,电子元件,陶瓷,生物质,水）。另须填写 `targetDesc`：成品本身的外观与效果介绍；`desc` 只写图纸本身。',
+            SCIFI_FANTASY_STAT_SCALE_RULE,
         ].join('\n')
         : '';
 
@@ -831,8 +872,8 @@ export function buildShopGenMessages(state, recentMessages, searchParams = {}, e
         '- 可穿戴类（武器防具/装备配件/义体改造/载具机甲/从者构装）可附带合理 `attrBonuses`（键名限定 str/agi/vit/spi/per/luk）。',
         '【输出格式铁律】：严格仅输出一个纯 JSON 数组（不要任何解释文字），每个元素格式如下：',
         worldbookRules
-            ? '{"name":"商品名","category":"分类","rarity":"普通/精良/稀有/史诗/传说/神话","price":数字,"limit":0或限购数,"desc":"简明机制与外观描述","attrBonuses":{"agi":2},"mvuSpec":{"category":"九分类","slot":"","weight":0.5,"emoji":"📦","tags":[],"effects":{}},"targetName":"仅制造图纸填写成品名","targetCategory":"仅制造图纸填写成品分类","craftCost":仅制造图纸填写制造费用数字}'
-            : '{"name":"商品名","category":"分类","rarity":"普通/精良/稀有/史诗/传说/神话","price":数字,"limit":0或限购数,"desc":"简明机制与外观描述","attrBonuses":{"agi":2},"targetName":"仅制造图纸填写成品名","targetCategory":"仅制造图纸填写成品分类","craftCost":仅制造图纸填写制造费用数字}',
+            ? '{"name":"商品名","category":"分类","rarity":"普通/精良/稀有/史诗/传说/神话","price":数字,"limit":0或限购数,"desc":"简明机制与外观描述","attrBonuses":{"agi":2},"mvuSpec":{"category":"九分类","slot":"","weight":0.5,"emoji":"📦","tags":[],"effects":{}},"targetName":"仅制造图纸填写成品名","targetCategory":"仅制造图纸填写成品分类","targetDesc":"仅制造图纸填写：成品本身的外观与实战效果介绍（不写图纸外观）","craftCost":仅制造图纸填写制造费用数字}'
+            : '{"name":"商品名","category":"分类","rarity":"普通/精良/稀有/史诗/传说/神话","price":数字,"limit":0或限购数,"desc":"简明机制与外观描述","attrBonuses":{"agi":2},"targetName":"仅制造图纸填写成品名","targetCategory":"仅制造图纸填写成品分类","targetDesc":"仅制造图纸填写：成品本身的外观与实战效果介绍（不写图纸外观）","craftCost":仅制造图纸填写制造费用数字}',
         wbSection,
         extraPrompt ? `【用户补充世界观要求】：${extraPrompt}` : '',
     ].filter(Boolean).join('\n');
@@ -861,9 +902,10 @@ export function buildGachaForgeMessages(state, slots = [], { themeLabel = '诸�
         ? [
             '=== 【已绑定主卡世界书规范（必须严格遵守）】 ===',
             worldbookRules,
-            '请在每个奖品 JSON 中附带 `mvuSpec`（`category, slot, weight, emoji, tags, effects, ammo_caliber, ammo_max`），严格对齐主卡词条规范；注意 `单体(友方)` 已包含自身，禁止与 `自身` 并列或用 `/` 拼接。',
-            '若奖品为「主动技能 / 被动技能 / 异能血统」，严禁只写空洞文学描述！`desc` 与 `mvuSpec.effects` 必须写明具体量化数值（命中/意志/闪避 `+X`、DC `-X`、SAN/HP 减免 `X%` 等），被动技能须填 `skillType:"被动"`、`cost:""`、`tags:["关联属性: X","常驻被动"]`。',
-            '若奖品为「制造图纸」，`mvuSpec` 须直接填写**成品本身**的完整规格，并附带 `arcMaterials:[{"材料":"19类概念材料之一","KG":数字}]`。',
+            '请在每个奖品 JSON 中附带 `mvuSpec`（`category, slot, weight, emoji, tags, effects, ammo_caliber, ammo_max`），严格对齐主卡词条规范；注意 `单体(友方)` 已包含自身，禁止与 `自身` 并列或用 `/` 拼接。若装备同时覆盖多个身体部位（如全身动力甲/防化服/连体护甲/全覆式头盔），`slot` 填主部位并在 `tags` 中加 `"覆盖部位: 部位1/部位2/..."`。',
+            '若奖品为「主动技能 / 被动技能 / 异能血统」，严禁只写空洞文学描述！`desc` 与 `mvuSpec.effects` 必须写明具体量化数值（命中/意志/闪避 `+X`、DC `-X`、SAN/HP 减免 `X%` 等），被动技能须填 `skillType:"被动"`、`cost:""`、`tags:["关联属性: X","常驻被动"]`。其中「异能血统」的 `desc` 必须直接写明核心能力机制、具体量化效果与触发/消耗条件（严禁只写背景故事），并在 `mvuSpec.effects` 中给出完整招式或常驻效果。',
+            '若奖品为「制造图纸」，`mvuSpec` 须直接填写**成品本身**的完整规格，并附带 `arcMaterials:[{"材料":"19类概念材料之一","KG":数字}]`。另须填写 `targetDesc`：成品本身的外观与效果介绍；`desc` 只写图纸本身。',
+            SCIFI_FANTASY_STAT_SCALE_RULE,
         ].join('\n')
         : '';
 
@@ -876,8 +918,8 @@ export function buildGachaForgeMessages(state, slots = [], { themeLabel = '诸�
         '2. 祈愿词只影响物品流派与风味倾向，绝不可让低品质槽位出现超模数值。',
         '3. 严格仅输出一个纯 JSON 数组，每个元素格式：',
         worldbookRules
-            ? '{"slot":1,"name":"奖品名","category":"对应分类","rarity":"对应品质","desc":"风味与实战效果描述","attrBonuses":{"str":2},"mvuSpec":{"category":"九分类","slot":"","weight":0.5,"emoji":"📦","tags":[],"effects":{}},"targetName":"仅制造图纸填写","targetCategory":"仅制造图纸填写","craftCost":仅制造图纸填写数字}'
-            : '{"slot":1,"name":"奖品名","category":"对应分类","rarity":"对应品质","desc":"风味与实战效果描述","attrBonuses":{"str":2},"targetName":"仅制造图纸填写","targetCategory":"仅制造图纸填写","craftCost":仅制造图纸填写数字}',
+            ? '{"slot":1,"name":"奖品名","category":"对应分类","rarity":"对应品质","desc":"风味与实战效果描述","attrBonuses":{"str":2},"mvuSpec":{"category":"九分类","slot":"","weight":0.5,"emoji":"📦","tags":[],"effects":{}},"targetName":"仅制造图纸填写","targetCategory":"仅制造图纸填写","targetDesc":"仅制造图纸填写：成品本身的外观与实战效果介绍（不写图纸外观）","craftCost":仅制造图纸填写数字}'
+            : '{"slot":1,"name":"奖品名","category":"对应分类","rarity":"对应品质","desc":"风味与实战效果描述","attrBonuses":{"str":2},"targetName":"仅制造图纸填写","targetCategory":"仅制造图纸填写","targetDesc":"仅制造图纸填写：成品本身的外观与实战效果介绍（不写图纸外观）","craftCost":仅制造图纸填写数字}',
         wbSection,
         extraPrompt ? `【用户补充要求】：${extraPrompt}` : '',
     ].filter(Boolean).join('\n');
@@ -1021,12 +1063,18 @@ export function parseSubApiItemsPayload(text) {
     return [];
 }
 
-export function buildAchievementGenMessages(state, recentMessages, userHint = '', extraPrompt = '', mvuDigest = null) {
+export function buildAchievementGenMessages(state, recentMessages, userHint = '', extraPrompt = '', mvuDigest = null, worldbookRules = '') {
+    const wbSection = buildWorldbookMvuSection(worldbookRules);
     const sysPrompt = [
         '你是「万界至高系统」的专属剧情成就设立中枢。',
         '请结合宿主当前世界观、角色能力与最近剧情走向，设立 1~2 个具有里程碑意义的专属剧情成就（后续达成进度将由变量 AI 自动统计）。',
-        '严格仅输出 [SYS:ACH_NEW|名称=...|条件=...|经验=...|通用点=...|属性点=...|称号=...] 标签（每条独立一行），禁止输出多余解释。',
-        SYS_TAG_SPEC,
+        `可选奖励物品分类（必须严格从中选择）：${ITEM_CATEGORIES.join('、')}`,
+        '【输出格式铁律】：严格仅输出一个纯 JSON 数组（不要任何解释文字），每个成就元素格式如下：',
+        worldbookRules
+            ? '{"name":"成就名","desc":"成就说明","condition":"具体可判定的达成条件","exp":数字,"points":数字,"attrPoints":0,"title":"可选称号名","items":[{"name":"可选奖励物品名","category":"系统分类","rarity":"普通/精良/稀有/史诗/传说/神话","count":1,"desc":"外观与实战效果描述","attrBonuses":{},"mvuSpec":{"category":"主卡九分类","slot":"","weight":0.5,"emoji":"📦","tags":[],"effects":{},"ammo_caliber":"","ammo_max":0},"targetName":"仅制造图纸填写","targetCategory":"仅制造图纸填写","targetDesc":"仅制造图纸填写：成品本身的外观与实战效果介绍","craftCost":0}]}'
+            : '{"name":"成就名","desc":"成就说明","condition":"具体可判定的达成条件","exp":数字,"points":数字,"attrPoints":0,"title":"可选称号名","items":[{"name":"可选奖励物品名","category":"系统分类","rarity":"普通/精良/稀有/史诗/传说/神话","count":1,"desc":"外观与实战效果描述","attrBonuses":{}}]}',
+        '说明：若成就只奖励称号/经验/通用点，可将 `items` 设为 `[]`；若包含奖励物品，每件都必须填写完整 `category`、`rarity`、`desc`（绑定世界书时必须附带完整 `mvuSpec`）。',
+        wbSection,
         extraPrompt ? `【用户补充要求】：${extraPrompt}` : '',
     ].filter(Boolean).join('\n');
 
@@ -1043,6 +1091,57 @@ export function buildAchievementGenMessages(state, recentMessages, userHint = ''
         { role: 'system', content: sysPrompt },
         { role: 'user', content: userContent },
     ];
+}
+
+function normalizeStructuredRewardItem(it) {
+    if (!it || typeof it !== 'object') return null;
+    const name = String(it.name || '').trim();
+    if (!name) return null;
+    return {
+        name,
+        category: String(it.category || it.type || '基础补给').trim(),
+        type: String(it.type || it.category || '基础补给').trim(),
+        rarity: String(it.rarity || '精良').trim(),
+        count: Math.max(1, Math.floor(Number(it.count) || 1)),
+        desc: String(it.desc || '').trim() || '系统奖励的特殊物品。',
+        attrBonuses: it.attrBonuses && typeof it.attrBonuses === 'object' ? it.attrBonuses : {},
+        mvuSpec: it.mvuSpec && typeof it.mvuSpec === 'object' ? it.mvuSpec : null,
+        targetName: String(it.targetName || '').trim(),
+        targetCategory: String(it.targetCategory || '').trim(),
+        targetDesc: String(it.targetDesc || '').trim(),
+        craftCost: Number(it.craftCost) || 0,
+    };
+}
+
+export function parseQuestGenJson(rawText) {
+    const arr = parseSubApiItemsPayload(rawText);
+    return arr
+        .filter((q) => q && typeof q === 'object' && String(q.name || q.title || '').trim())
+        .map((q) => ({
+            name: String(q.name || q.title).trim(),
+            type: String(q.type || '支线').trim(),
+            desc: String(q.desc || q.target || '完成系统发布的委托目标。').trim(),
+            exp: Math.max(0, Math.floor(Number(q.exp) || 0)),
+            points: Math.max(0, Math.floor(Number(q.points) || 0)),
+            attrPoints: Math.max(0, Math.floor(Number(q.attrPoints) || 0)),
+            items: Array.isArray(q.items) ? q.items.map(normalizeStructuredRewardItem).filter(Boolean) : [],
+        }));
+}
+
+export function parseAchievementGenJson(rawText) {
+    const arr = parseSubApiItemsPayload(rawText);
+    return arr
+        .filter((a) => a && typeof a === 'object' && String(a.name || a.title || '').trim())
+        .map((a) => ({
+            name: String(a.name || a.title).trim(),
+            desc: String(a.desc || '系统设立的专属挑战成就。').trim(),
+            condition: String(a.condition || a.conditionText || '完成特定剧情壮举').trim(),
+            exp: Math.max(0, Math.floor(Number(a.exp) || 0)),
+            points: Math.max(0, Math.floor(Number(a.points) || 0)),
+            attrPoints: Math.max(0, Math.floor(Number(a.attrPoints) || 0)),
+            title: String(a.title && a.title !== a.name ? a.title : '').trim(),
+            items: Array.isArray(a.items) ? a.items.map(normalizeStructuredRewardItem).filter(Boolean) : [],
+        }));
 }
 
 export const SUBAPI_SKILL_DEDUCE_COST = 180;

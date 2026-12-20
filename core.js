@@ -24,6 +24,7 @@ export const SKILL_CATEGORIES = {
 
 export const ITEM_CATEGORIES = [
     '基础补给',
+    '弹药补给',
     '武器防具',
     '装备配件',
     '义体改造',
@@ -342,6 +343,7 @@ export function createDefaultState(hostName = '宿主') {
         inventory: [],
         blueprints: [],
         customShopItems: [],
+        supplyCatalog: [],
         shopPurchaseCounts: {},
         pendingActions: [],
         logs: [
@@ -357,6 +359,7 @@ export function createDefaultState(hostName = '宿主') {
         mvuSyncedTasks: [],
         mvuTraitTiers: {},
         mvuMaxSkillLv: 0,
+        purgedCurses: {},
     };
 }
 
@@ -383,6 +386,7 @@ export function ensureState(raw, hostName = '宿主') {
     if (!Array.isArray(raw.inventory)) raw.inventory = [];
     if (!Array.isArray(raw.blueprints)) raw.blueprints = [];
     if (!Array.isArray(raw.customShopItems)) raw.customShopItems = [];
+    if (!Array.isArray(raw.supplyCatalog)) raw.supplyCatalog = [];
     if (!raw.shopPurchaseCounts || typeof raw.shopPurchaseCounts !== 'object') raw.shopPurchaseCounts = {};
     if (!Array.isArray(raw.pendingActions)) raw.pendingActions = [];
     if (!Array.isArray(raw.logs)) raw.logs = base.logs;
@@ -391,6 +395,7 @@ export function ensureState(raw, hostName = '宿主') {
     if (!Array.isArray(raw.mvuSyncedTasks)) raw.mvuSyncedTasks = [];
     if (!raw.mvuTraitTiers || typeof raw.mvuTraitTiers !== 'object') raw.mvuTraitTiers = {};
     raw.mvuMaxSkillLv = Number(raw.mvuMaxSkillLv) || 0;
+    if (!raw.purgedCurses || typeof raw.purgedCurses !== 'object') raw.purgedCurses = {};
     if (!Array.isArray(raw.titles) || raw.titles.length === 0) raw.titles = base.titles;
 
     if (hostName && (!raw.hostName || raw.hostName === '宿主')) {
@@ -809,6 +814,18 @@ export function normalizeMvuSpec(rawSpec) {
     return Object.keys(out).length > 0 ? out : null;
 }
 
+export function deriveBlueprintTargetDesc(targetName, desc, mvuSpec, targetDesc) {
+    const td = String(targetDesc || '').trim();
+    if (td) return td;
+    const d = String(desc || '').trim();
+    const looksLikeBlueprint = /图纸|蓝图|设计图|图样|草图|公差|标注|装配图|工艺图|配方/.test(d);
+    if (d && !looksLikeBlueprint) return d;
+    const eff = mvuSpec && mvuSpec.effects && typeof mvuSpec.effects === 'object' ? Object.values(mvuSpec.effects) : [];
+    const effText = eff.map((v) => String(v || '').replace(/\[[^\]]*\]/g, '').trim()).filter(Boolean).join('；');
+    if (effText) return `${targetName}：${effText}`;
+    return `${targetName}：依照系统图纸精确制造的成品。`;
+}
+
 export function normalizeGeneratedItem(raw, { enforcePriceFloor = true, lockRarity = null, lockCategory = null } = {}) {
     const rarity = lockRarity ? normalizeRarity(lockRarity) : normalizeRarity(raw?.rarity || '精良');
     const category = lockCategory ? normalizeCategory(lockCategory) : normalizeCategory(raw?.category || raw?.type || '武器防具');
@@ -826,7 +843,7 @@ export function normalizeGeneratedItem(raw, { enforcePriceFloor = true, lockRari
     }
 
     const limit = Math.max(0, Math.floor(Number(raw?.limit) || 0));
-    const attrBonuses = EQUIPPABLE_CATEGORIES.includes(category)
+    const attrBonuses = (EQUIPPABLE_CATEGORIES.includes(category) || category === '异能血统')
         ? normalizeAttrBonuses(raw?.attrBonuses || raw?.bonuses, rarity)
         : {};
 
@@ -872,6 +889,7 @@ export function normalizeGeneratedItem(raw, { enforcePriceFloor = true, lockRari
             targetCategory: EQUIPPABLE_CATEGORIES.includes(targetCategory) ? targetCategory : '武器防具',
             craftCost,
             attrBonuses: targetBonuses,
+            targetDesc: deriveBlueprintTargetDesc(targetName, desc, raw?.mvuSpec, raw?.targetDesc),
         };
         effect = { kind: 'learnBlueprint' };
     } else if (category === '材料奇物') {
@@ -935,6 +953,10 @@ export function addInventoryItem(state, itemSpec, count = 1) {
         attrBonuses: itemSpec.attrBonuses ? deepClone(itemSpec.attrBonuses) : {},
         blueprintSpec: itemSpec.blueprintSpec ? deepClone(itemSpec.blueprintSpec) : null,
         mvuSpec: normalizeMvuSpec(itemSpec.mvuSpec),
+        ...(itemSpec.targetName ? { targetName: String(itemSpec.targetName).trim() } : {}),
+        ...(itemSpec.targetCategory ? { targetCategory: String(itemSpec.targetCategory).trim() } : {}),
+        ...(itemSpec.targetDesc ? { targetDesc: String(itemSpec.targetDesc).trim() } : {}),
+        ...(itemSpec.craftCost ? { craftCost: Number(itemSpec.craftCost) || 0 } : {}),
         effect: itemSpec.effect ? deepClone(itemSpec.effect) : { kind: 'narrative', summary: `使用了【${cleanName}】` },
     };
     state.inventory.push(newItem);
@@ -977,6 +999,8 @@ export function useInventoryItem(state, itemId) {
             craftCost: spec.craftCost,
             desc: item.desc,
             attrBonuses: deepClone(spec.attrBonuses || {}),
+            mvuSpec: item.mvuSpec ? deepClone(item.mvuSpec) : null,
+            targetDesc: deriveBlueprintTargetDesc(spec.targetName, item.desc, item.mvuSpec, spec.targetDesc),
         });
         msg = `研读【${item.name}】成功！已解锁【${spec.targetName}】制造配方（可在制造台打造）。`;
         pushPendingAction(state, `宿主研读图纸掌握了【${spec.targetName}】的制造工艺`);
@@ -1047,17 +1071,24 @@ export function craftFromBlueprint(state, blueprintId, { useMaterial = false } =
     state.points -= finalCost;
     state.totalPointsSpent += finalCost;
 
+    const codexSpec = !bp.mvuSpec && globalThis.__WNS_BLUEPRINT_CODEX__?.[bp.targetName]
+        ? globalThis.__WNS_BLUEPRINT_CODEX__[bp.targetName]
+        : null;
+    const resolvedSpec = bp.mvuSpec ? deepClone(bp.mvuSpec) : (codexSpec ? deepClone(codexSpec) : null);
+
     const forged = normalizeGeneratedItem(
         {
             name: bp.targetName,
             category: bp.targetCategory,
             rarity: bp.rarity,
-            desc: `【图纸精造】${bp.desc}`,
+            desc: `【图纸精造】${deriveBlueprintTargetDesc(bp.targetName, bp.desc, resolvedSpec, bp.targetDesc || codexSpec?.detail)}`,
             attrBonuses: bp.attrBonuses,
+            mvuSpec: resolvedSpec,
         },
         { enforcePriceFloor: false },
     );
     addInventoryItem(state, forged, 1);
+    registerSupplyFromSystemItem(state, forged);
     const matNote = consumedMaterialName ? `（消耗材料【${consumedMaterialName}】享7折）` : '';
     const msg = `花费 ${finalCost} 通用点${matNote}成功制造出【${forged.rarity}·${forged.name}】，已存入背包！`;
     addLog(state, 'shop', msg);
@@ -1066,10 +1097,189 @@ export function craftFromBlueprint(state, blueprintId, { useMaterial = false } =
     return { ok: true, item: forged, cost: finalCost, message: msg, unlockedAchievements: unlocked };
 }
 
-// ==================== 系统商城（基础补给 + 轮回检索生成） ====================
+// ==================== 系统商城（基础补给 + 常驻弹药补给 + 轮回检索生成） ====================
+
+export function buildAmmoSupplyItem(caliber, { ammoMax = 0, sourceName = '' } = {}) {
+    const cal = String(caliber || '').trim();
+    if (!cal) return null;
+    const isBattery = /电池|电芯|能源|核心|聚能|能量/.test(cal);
+    const isArrow = /箭矢|弩箭/.test(cal);
+    const isHeavy = /霰弹|12号|狙击|\.338|\.50|榴弹|火箭/.test(cal);
+    const packQty = isBattery
+        ? Math.min(40, Math.max(10, Math.floor(Number(ammoMax) || 20)))
+        : isArrow
+            ? 20
+            : isHeavy
+                ? 15
+                : 30;
+    const price = isBattery ? 40 : isArrow ? 20 : isHeavy ? 45 : 25;
+    const emoji = isBattery ? '🔋' : isArrow ? '🏹' : '🧨';
+    const weight = isBattery ? 0.08 : isArrow ? 0.05 : isHeavy ? 0.04 : 0.015;
+    return {
+        id: `sup_ammo_${cal}`,
+        name: cal,
+        category: '弹药补给',
+        type: '弹药补给',
+        rarity: '精良',
+        price,
+        limit: 0,
+        packQty,
+        permanentSupply: true,
+        sourceItems: sourceName ? [sourceName] : [],
+        desc: `系统常驻弹药补给包（每次采购 ×${packQty}），移入终端背包后可直接用于对应武器或哨戒塔装填。`,
+        attrBonuses: {},
+        mvuSpec: {
+            category: '武器弹药',
+            slot: '',
+            weight,
+            emoji,
+            tags: ['弹药', `口径: ${cal}`],
+            effects: {},
+        },
+        effect: { kind: 'narrative', summary: `补充了【${cal}】×${packQty}` },
+    };
+}
+
+export function buildFuelSupplyItem(fuelType, { sourceName = '' } = {}) {
+    const ft = String(fuelType || '').trim();
+    const isElec = /电|脉冲|光|磁浮/.test(ft);
+    const key = isElec ? '电力' : (ft || '汽油');
+    const name = isElec ? '载具高能充能电芯' : `便携${key}桶(20L)`;
+    const emoji = isElec ? '🔋' : '⛽';
+    const price = isElec ? 30 : 25;
+    const weight = isElec ? 1.5 : 4.0;
+    const effects = isElec
+        ? { '载具充能': '[消耗: 动作: 1组] 为电动/磁浮载具补充 +50% 电量' }
+        : { '载具加油': `[消耗: 动作: 1桶] 为燃油载具补充 +50% ${key}` };
+    return {
+        id: `sup_fuel_${key}`,
+        name,
+        category: '弹药补给',
+        type: '弹药补给',
+        rarity: '精良',
+        price,
+        limit: 0,
+        packQty: 1,
+        permanentSupply: true,
+        sourceItems: sourceName ? [sourceName] : [],
+        desc: isElec
+            ? '高密度载具专用充能电芯，移入终端背包后可随时为电动或磁浮载具补充 50% 电力。'
+            : `密封抗震便携油桶（20L装${key}），移入终端背包后可随时为燃油载具补充 50% 燃料。`,
+        attrBonuses: {},
+        mvuSpec: {
+            category: '工具零件',
+            slot: '',
+            weight,
+            emoji,
+            tags: ['载具补给', `燃料类型: ${key}`],
+            effects,
+        },
+        effect: { kind: 'narrative', summary: `使用了【${name}】` },
+    };
+}
+
+export function upsertSupplyCatalogItem(state, supplyItem) {
+    if (!state || !supplyItem) return false;
+    if (!Array.isArray(state.supplyCatalog)) state.supplyCatalog = [];
+    const existing = state.supplyCatalog.find((s) => s.id === supplyItem.id || s.name === supplyItem.name);
+    if (existing) {
+        if (!Array.isArray(existing.sourceItems)) existing.sourceItems = [];
+        let changed = false;
+        for (const src of (supplyItem.sourceItems || [])) {
+            if (src && !existing.sourceItems.includes(src)) {
+                existing.sourceItems.push(src);
+                changed = true;
+            }
+        }
+        return changed;
+    }
+    state.supplyCatalog.push(supplyItem);
+    return true;
+}
+
+export function registerSupplyFromSystemItem(state, item) {
+    if (!state || !item || item.permanentSupply || item.category === '弹药补给') return false;
+    let changed = false;
+    const spec = item.mvuSpec && typeof item.mvuSpec === 'object' ? item.mvuSpec : null;
+    let caliber = String(spec?.ammo_caliber || item.ammo_caliber || '').trim();
+    if (!caliber && Array.isArray(spec?.tags)) {
+        for (const t of spec.tags) {
+            const m = String(t || '').match(/^口径\s*[:：]\s*(.+)$/);
+            if (m) { caliber = m[1].trim(); break; }
+        }
+    }
+    const itemName = item.blueprintSpec?.targetName || item.name || '';
+    if (caliber) {
+        const supply = buildAmmoSupplyItem(caliber, { ammoMax: spec?.ammo_max || item.ammo_max || 0, sourceName: itemName });
+        if (upsertSupplyCatalogItem(state, supply)) changed = true;
+    }
+    if (item.category === '载具机甲' || item.blueprintSpec?.targetCategory === '载具机甲') {
+        const ft = /电|脉冲|光|磁浮/.test(`${itemName} ${item.desc || ''}`) ? '电力' : '汽油';
+        if (upsertSupplyCatalogItem(state, buildFuelSupplyItem(ft, { sourceName: itemName }))) changed = true;
+    }
+    return changed;
+}
+
+export function syncSupplyCatalogFromStateAndMvu(state, statData = null) {
+    if (!state) return { changed: false, count: 0 };
+    if (!Array.isArray(state.supplyCatalog)) state.supplyCatalog = [];
+    let changed = false;
+
+    for (const it of (state.inventory || [])) {
+        if (registerSupplyFromSystemItem(state, it)) changed = true;
+    }
+    for (const bp of (state.blueprints || [])) {
+        if (registerSupplyFromSystemItem(state, { ...bp, category: bp.targetCategory === '载具机甲' ? '载具机甲' : '制造图纸' })) changed = true;
+    }
+
+    if (statData && typeof statData === 'object') {
+        const scanObj = (objName, obj) => {
+            if (!obj || typeof obj !== 'object') return;
+            const tags = Array.isArray(obj.tags) ? obj.tags : [];
+            const isAmmoSelf = tags.includes('弹药');
+            let cal = String(obj.ammo_caliber || '').trim();
+            if (!cal) {
+                for (const t of tags) {
+                    const m = String(t || '').match(/^口径\s*[:：]\s*(.+)$/);
+                    if (m) { cal = m[1].trim(); break; }
+                }
+            }
+            if (!cal && isAmmoSelf) cal = String(objName || '').trim();
+            if (cal) {
+                const supply = buildAmmoSupplyItem(cal, {
+                    ammoMax: obj.ammo_max || 0,
+                    sourceName: isAmmoSelf ? '' : objName,
+                });
+                if (upsertSupplyCatalogItem(state, supply)) changed = true;
+            }
+        };
+
+        for (const grp of Object.values(statData['装备'] || {})) {
+            if (!grp || typeof grp !== 'object') continue;
+            for (const [k, v] of Object.entries(grp)) scanObj(k, v);
+        }
+        for (const [k, v] of Object.entries(statData['物品'] || {})) {
+            scanObj(k, v);
+        }
+        for (const [vName, vObj] of Object.entries(statData['载具'] || {})) {
+            if (!vObj || typeof vObj !== 'object') continue;
+            const ft = vObj.fuel_type || (/电|脉冲|光|磁浮/.test(`${vName} ${vObj.appearance || ''}`) ? '电力' : '汽油');
+            if (upsertSupplyCatalogItem(state, buildFuelSupplyItem(ft, { sourceName: vName }))) changed = true;
+        }
+    }
+
+    return { changed, count: state.supplyCatalog.length };
+}
 
 export function getAllShopItems(state) {
-    return [...state.customShopItems, ...DEFAULT_SHOP_ITEMS];
+    const seen = new Set();
+    const out = [];
+    for (const item of [...(state.supplyCatalog || []), ...(state.customShopItems || []), ...DEFAULT_SHOP_ITEMS]) {
+        if (!item || seen.has(item.name)) continue;
+        seen.add(item.name);
+        out.push(item);
+    }
+    return out;
 }
 
 export function togglePinShopItem(state, itemId) {
@@ -1124,9 +1334,12 @@ export function buyShopItem(state, itemId) {
     state.totalPointsSpent += finalPrice;
     state.shopPurchaseCounts[item.id] = boughtCount + 1;
 
-    addInventoryItem(state, item, 1);
+    const grantQty = Math.max(1, Number(item.packQty) || 1);
+    addInventoryItem(state, item, grantQty);
+    registerSupplyFromSystemItem(state, item);
+    const qtyNote = grantQty > 1 ? `×${grantQty}` : '';
     const discNote = finalPrice < item.price ? `（称号【${titleEff.title}】${Math.round((1 - titleEff.shopDiscount) * 100) / 10}折，原价${item.price}）` : '';
-    const msg = `花费 ${finalPrice} 通用点${discNote}购买【${item.name}】，已存入系统背包！`;
+    const msg = `花费 ${finalPrice} 通用点${discNote}购买【${item.name}】${qtyNote}，已存入系统背包！`;
     addLog(state, 'shop', msg);
     pushPendingAction(state, `宿主在系统商城购买了【${item.name}】（花费 ${finalPrice} 通用点）`);
     const unlocked = checkAutoAchievements(state);
@@ -1248,6 +1461,7 @@ export function commitSubApiGacha(state, rollPreview, rawForgedItems = []) {
             });
         }
         addInventoryItem(state, normalized, 1);
+        registerSupplyFromSystemItem(state, normalized);
         results.push(normalized);
     }
 
@@ -1338,6 +1552,98 @@ function unlockAchievementObj(state, ach) {
 }
 
 // ==================== AI [SYS:...] 标签解析与快照回滚 ====================
+
+function normalizeQuestOrAchRewardItems(items) {
+    if (!Array.isArray(items)) return [];
+    return items
+        .filter((it) => it && typeof it === 'object' && String(it.name || '').trim())
+        .map((it) => {
+            const name = String(it.name).trim();
+            const category = normalizeCategory(it.category || it.type || '基础补给');
+            const rarity = normalizeRarity(it.rarity || '精良');
+            const mvuSpec = normalizeMvuSpec(it.mvuSpec);
+            const isBlueprint = category === '制造图纸';
+            const targetName = String(it.targetName || name.replace(/(?:制造|合成|锻造)?(?:图纸|蓝图|配方)$/i, '')).trim();
+            const targetDesc = isBlueprint
+                ? deriveBlueprintTargetDesc(targetName, it.desc, mvuSpec, it.targetDesc)
+                : String(it.targetDesc || '').trim();
+            return {
+                name,
+                category,
+                type: String(it.type || category).trim(),
+                rarity,
+                count: Math.max(1, Math.floor(Number(it.count) || 1)),
+                desc: String(it.desc || '').trim() || '任务或成就奖励物品。',
+                attrBonuses: it.attrBonuses && typeof it.attrBonuses === 'object' ? deepClone(it.attrBonuses) : {},
+                mvuSpec,
+                ...(isBlueprint ? {
+                    targetName,
+                    targetCategory: normalizeCategory(it.targetCategory || mvuSpec?.category || '武器防具'),
+                    targetDesc,
+                    craftCost: Math.max(0, Math.floor(Number(it.craftCost) || 0)),
+                } : {}),
+            };
+        });
+}
+
+export function addStructuredQuest(state, qSpec) {
+    if (!qSpec || typeof qSpec !== 'object') return { ok: false, reason: '无效任务' };
+    const name = String(qSpec.name || '').trim();
+    if (!name) return { ok: false, reason: '缺少任务名称' };
+    if (state.quests.some((q) => q.name === name && q.status === 'active')) {
+        return { ok: false, reason: `已存在进行中的任务【${name}】` };
+    }
+    const type = String(qSpec.type || '支线').trim();
+    const quest = {
+        id: uid('q'),
+        name,
+        type,
+        desc: String(qSpec.desc || '完成系统发布的委托目标。').trim(),
+        progressText: '',
+        progressNote: '',
+        rewards: {
+            exp: Math.max(0, Math.floor(Number(qSpec.exp) || 0)),
+            points: Math.max(0, Math.floor(Number(qSpec.points) || 0)),
+            attrPoints: Math.max(0, Math.floor(Number(qSpec.attrPoints) || 0)),
+            items: normalizeQuestOrAchRewardItems(qSpec.items),
+        },
+        status: 'active',
+        createdAt: new Date().toLocaleTimeString('zh-CN', { hour12: false }),
+    };
+    state.quests.unshift(quest);
+    addLog(state, 'quest', `发布新${type}任务【${name}】！`);
+    return { ok: true, quest };
+}
+
+export function addStructuredAchievement(state, aSpec) {
+    if (!aSpec || typeof aSpec !== 'object') return { ok: false, reason: '无效成就' };
+    const name = String(aSpec.name || '').trim();
+    if (!name) return { ok: false, reason: '缺少成就名称' };
+    if (state.achievements.some((a) => a.name === name)) {
+        return { ok: false, reason: `已存在成就【${name}】` };
+    }
+    const ach = {
+        id: uid('ach'),
+        name,
+        desc: String(aSpec.desc || '系统设立的专属挑战成就。').trim(),
+        conditionText: String(aSpec.condition || aSpec.conditionText || '完成特定剧情壮举').trim(),
+        progressText: '',
+        progressNote: '',
+        unlocked: false,
+        unlockedAt: null,
+        autoRule: null,
+        rewards: {
+            exp: Math.max(0, Math.floor(Number(aSpec.exp) || 0)),
+            points: Math.max(0, Math.floor(Number(aSpec.points) || 0)),
+            attrPoints: Math.max(0, Math.floor(Number(aSpec.attrPoints) || 0)),
+            title: String(aSpec.title || '').trim(),
+            items: normalizeQuestOrAchRewardItems(aSpec.items),
+        },
+    };
+    state.achievements.unshift(ach);
+    addLog(state, 'achievement', `设立新专属成就【${name}】！`);
+    return { ok: true, achievement: ach };
+}
 
 function parseRewardItems(rawStr) {
     if (!rawStr) return [];
@@ -1832,6 +2138,16 @@ export function buildSystemPromptText(state, options = {}) {
 
     if (options.subApiExclusive) {
         lines.push(`【后台系统接管提示】: 本对话已启用独立副系统后台自动结算，请主叙事模型专注描写剧情正文与沉浸感，无需在回复末尾输出 [SYS:...] 结算标签。`);
+    }
+
+    if (state.purgedCurses?.gunSilence || options.mvuDigest?.gunSilencePurged) {
+        lines.push(`【万界系统·至高法则覆写（已生效）】：宿主已消耗系统规则权限，永久消除地狱模式【枪声寂灭】热武器诅咒（见 MVU 特质 [系统法则]枪声寂灭豁免）。此后宿主持有、改装及使用任何枪械/热兵器/哨戒塔均绝对免疫「枪声寂灭」的血肉/感官/精神反噬代价与诅咒追踪印记，严禁再对宿主触发枪声寂灭诅咒（物理枪声噪音仍按正常战斗协议结算）。`);
+    }
+
+    const curAgi = Number(options.mvuDigest?.special?.A) || 0;
+    if (curAgi >= 5) {
+        const extraRounds = Math.floor(curAgi / 5);
+        lines.push(`【敏捷极速行动（已生效）】：宿主当前敏捷 A=${curAgi}（达到 5 的 ${extraRounds} 倍），每回合行动经济为 ${1 + extraRounds}[攻击] + ${1 + extraRounds}[动作]（基础 1 轮 + 敏捷额外 ${extraRounds} 轮），战斗结算请务必完整兑现！`);
     }
 
     return lines.join('\n');

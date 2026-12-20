@@ -3,7 +3,7 @@
  * 严格遵循角色卡内嵌 ZOD Schema 与世界书条目 11/12/13/14/31/591 规范。
  */
 
-import { addLog, pushPendingAction, checkAutoAchievements, applySystemTags, getTitleEffect } from './core.js';
+import { addLog, pushPendingAction, checkAutoAchievements, applySystemTags, getTitleEffect, deriveBlueprintTargetDesc } from './core.js';
 
 export const JMZQ_SPECIAL_KEYS = [
     { key: 'S', name: '力量', desc: '负重上限、近战与投掷伤害、物理破坏' },
@@ -155,6 +155,119 @@ const RARITY_POWER_SCALE = {
     '传说': 2.9,
     '神话': 3.8,
 };
+
+// ===== 主卡《核心数值总表》兜底标尺（无 mvuSpec 时使用） =====
+const RARITY_T = { '普通': 0, '精良': 0.25, '稀有': 0.5, '史诗': 0.75, '传说': 1, '神话': 1 };
+const QUALITY_TIER = { '普通': 1, '精良': 2, '稀有': 3, '史诗': 4, '传说': 5, '神话': 5 };
+const ORIGIN_BASE = { '民用': 0, '混用': 1.2, '警用': 2.5, '军用': 5 };
+const ORIGIN_CUMBER = { '民用': 1.3, '混用': 1.15, '警用': 1.0, '军用': 0.8 };
+function originTier(origin) { const s = String(origin || ''); return /军用/.test(s) ? '军用' : /警用/.test(s) ? '警用' : /混用/.test(s) ? '混用' : '民用'; }
+function pickRange(min, max, rarity) { const t = RARITY_T[rarity] ?? 0.25; return Math.round(min + (max - min) * t); }
+function getETier(rarity, origin) { return ORIGIN_BASE[originTier(origin)] + (QUALITY_TIER[rarity] || 1); }
+function r1(n) { return Math.round(n * 10) / 10; }
+
+const SCIFI_FANTASY_RE = /动力|外骨骼|机甲|纳米|等离子|激光|电磁|磁轨|伽马|聚能|高频|光剑|粒子|量子|反物质|零点|轨道|星际|泰坦|阿斯塔特|Astartes|魔导|符文|附魔|灵能|仙器|神器|圣器|秘银|龙鳞|虚空|星穹|因果|概念|原初|超凡|黑科技|聚变|裂变|相位|护盾|力场/i;
+const POWER_ARMOR_RE = /动力甲|动力装甲|外骨骼|纳米战衣|机甲战衣|全身甲|全身护甲|魔导.*(?:甲|铠)|星际战甲|动力铠|神装|战甲/i;
+const SCIFI_MULT_BY_RARITY = { '普通': 1.1, '精良': 1.25, '稀有': 1.45, '史诗': 1.9, '传说': 2.7, '神话': 3.8 };
+function isSciFiOrFantasy(text, rarity) {
+    return rarity === '神话' || SCIFI_FANTASY_RE.test(String(text || ''));
+}
+
+export function cardFirearmProfile(name, desc, rarity, origin) {
+    const text = `${name} ${desc || ''}`;
+    const civ = originTier(origin) === '民用';
+    let profile;
+    if (/火箭筒|榴弹发射器|榴弹枪|火炮/.test(text)) profile = { atk: pickRange(95, 160, rarity), pen: pickRange(60, 80, rarity), dist: '中远程(30)', extra: ['理化毁灭'] };
+    else if (/反器材|\.50|BMG|重狙/.test(text)) profile = { atk: pickRange(95, 160, rarity), pen: pickRange(60, 80, rarity), dist: '超远距(65)', extra: ['理化毁灭'] };
+    else if (/手枪|左轮/.test(name)) profile = { atk: civ ? pickRange(24, 32, rarity) : pickRange(34, 44, rarity), pen: 0, dist: '近距(8)', extra: [] };
+    else if (/冲锋枪|微冲|SMG/i.test(name)) profile = { atk: pickRange(32, 42, rarity), pen: 0, dist: '近中程(12)', extra: [] };
+    else if (/霰弹/.test(name)) profile = { atk: civ ? pickRange(48, 60, rarity) : pickRange(58, 72, rarity), pen: 0, dist: '近距(5)', extra: [] };
+    else if (/机枪/.test(name)) profile = { atk: pickRange(52, 68, rarity), pen: pickRange(20, 30, rarity), dist: '中远程(30)', extra: [] };
+    else if (/狙击|栓动|精确射手|射手步枪|\.338|7\.62x51|DMR/i.test(text)) profile = { atk: pickRange(68, 95, rarity), pen: pickRange(35, 50, rarity), dist: '远程(45)', extra: [] };
+    else profile = { atk: pickRange(46, 62, rarity), pen: pickRange(15, 25, rarity), dist: '中远程(25)', extra: [] };
+
+    if (isSciFiOrFantasy(text, rarity)) {
+        const mult = SCIFI_MULT_BY_RARITY[rarity] || 1.4;
+        profile.atk = clamp(Math.round(profile.atk * mult), profile.atk, 480);
+        profile.pen = clamp(Math.max(profile.pen, 25) + Math.round(mult * 14), 0, 90);
+        if (rarity === '传说' || rarity === '神话' || /等离子|伽马|反物质|轨道|零点|魔导炮|电磁炮|磁轨炮|裂变/i.test(text)) {
+            if (!profile.extra.includes('理化毁灭')) profile.extra.push('理化毁灭');
+        }
+    }
+    return profile;
+}
+export function cardMeleeProfile(name, subKind, rarity, origin, desc = '') {
+    const civ = originTier(origin) === '民用';
+    let profile;
+    if (subKind === 'polearm') profile = { atk: pickRange(22, 36, rarity), dist: '极近(1)' };
+    else if (/匕首|短刀|刺刀|爪/.test(name)) profile = { atk: civ ? pickRange(10, 18, rarity) : pickRange(20, 28, rarity), dist: '贴身(0)' };
+    else if (/破障|军工|战斧/.test(name)) profile = { atk: pickRange(30, 44, rarity), dist: '贴身(0)' };
+    else if (subKind === 'blunt' || /斧|撬棍|工兵铲|棍|棒|锤/.test(name)) profile = { atk: pickRange(18, 32, rarity), dist: '贴身(0)' };
+    else profile = { atk: pickRange(30, 44, rarity), dist: '贴身(0)' };
+
+    if (isSciFiOrFantasy(`${name} ${desc || ''}`, rarity)) {
+        const mult = SCIFI_MULT_BY_RARITY[rarity] || 1.4;
+        profile.atk = clamp(Math.round(profile.atk * mult), profile.atk, 380);
+    }
+    return profile;
+}
+export function cardArmorProfile(slot, rarity, origin, name = '', desc = '') {
+    const text = `${name || ''} ${desc || ''}`;
+    if (POWER_ARMOR_RE.test(text)) {
+        const baseTorso = { '普通': 28, '精良': 42, '稀有': 58, '史诗': 85, '传说': 135, '神话': 210 }[rarity] || 58;
+        const slotMult = slot === '躯干' ? 1.0 : slot === '头部' ? 0.6 : slot === '腿部' ? 0.55 : 0.35;
+        const def = clamp(Math.round(baseTorso * slotMult), 10, 260);
+        const cumber = slot === '躯干'
+            ? clamp(r1(6 - (QUALITY_TIER[rarity] || 3) * 0.6), 2, 6)
+            : clamp(r1(def * 0.08), 0.5, 3);
+        const qt = QUALITY_TIER[rarity] || 3;
+        return {
+            def,
+            cumber,
+            biteProof: clamp(85 + qt * 3, 85, 100),
+            infectBlock: clamp(85 + qt * 3, 85, 100),
+        };
+    }
+
+    const E = getETier(rarity, origin);
+    const f = ORIGIN_CUMBER[originTier(origin)];
+    let def; let cumber;
+    if (slot === '躯干') { def = clamp(Math.round(E * 3.5), 4, 35); cumber = clamp(r1(def * 0.3 * f), 3, 12); }
+    else if (slot === '头部') { def = clamp(Math.round(E * 2), 2, 20); cumber = clamp(r1(def * 0.3 * f), 1, 7); }
+    else if (slot === '腿部') { def = clamp(Math.round(E * 1.8), 2, 18); cumber = clamp(r1(def * 0.3 * f), 1, 6); }
+    else { def = clamp(Math.round(E), 1, 10); cumber = clamp(r1(def * 0.35 * f), 0.5, 4); }
+    let biteProof = clamp(Math.round(E * 8), 10, 90);
+    let infectBlock = clamp(Math.round(E * 7), 10, 85);
+
+    if (isSciFiOrFantasy(text, rarity)) {
+        const mult = SCIFI_MULT_BY_RARITY[rarity] || 1.35;
+        const maxCap = slot === '躯干' ? 115 : slot === '头部' ? 65 : slot === '腿部' ? 60 : 35;
+        def = clamp(Math.round(def * mult), def, maxCap);
+        biteProof = clamp(Math.round(biteProof * 1.15), 25, 100);
+        infectBlock = clamp(Math.round(infectBlock * 1.15), 25, 100);
+    }
+    return { def, cumber, biteProof, infectBlock };
+}
+export function cardCarryGearProfile(origin) {
+    const o = originTier(origin);
+    if (o === '军用') return { cumber: 2, offset: 10, carry: 7 };
+    if (o === '警用') return { cumber: 1.5, offset: 6, carry: 4 };
+    if (o === '混用') return { cumber: 1.2, offset: 4, carry: 3 };
+    return { cumber: 1, offset: 2.5, carry: 2 };
+}
+export function cardVehicleProfile(vType, name, desc, rarity) {
+    const text = `${name} ${desc || ''}`;
+    let p;
+    if (isSciFiOrFantasy(text, rarity) || /浮空|反重力|磁悬浮|星舰|飞舟|穿梭机/.test(text)) {
+        p = { dur: [2500, 12000], def: [110, 340], atk: [180, 450] };
+    } else if (/自行车|手推车|人力/.test(text)) p = { dur: [120, 200], def: [3, 8], atk: [12, 22] };
+    else if (vType === '二轮载具') p = { dur: [220, 380], def: [8, 18], atk: [28, 48] };
+    else if (vType === '重装载具' && !/重卡/.test(text)) p = { dur: [2000, 4200], def: [90, 160], atk: [160, 250] };
+    else if (vType === '基地型载具' || /重卡|房车|大巴|卡车/.test(text)) p = { dur: [950, 2000], def: [45, 75], atk: [120, 175] };
+    else if (vType === '商用车辆' || /SUV|越野|皮卡|四驱/i.test(text)) p = { dur: [680, 850], def: [35, 55], atk: [75, 95] };
+    else p = { dur: [500, 650], def: [20, 32], atk: [55, 75] };
+    return { durability: pickRange(p.dur[0], p.dur[1], rarity), def: pickRange(p.def[0], p.def[1], rarity), atk: pickRange(p.atk[0], p.atk[1], rarity) };
+}
 
 const ATTR_TO_SPECIAL = {
     str: 'S', S: 'S', '力量': 'S',
@@ -509,7 +622,257 @@ export function extractJmzqDigest(statData, sysState = null) {
         skills,
         customTraits,
         matterReconstruct,
+        negativeTraits: Array.isArray(statData['特质']?.['负面']) ? statData['特质']['负面'].filter(Boolean) : [],
+        narrativeMode: String(statData['叙事模式'] || ''),
+        gunSilencePurged: Boolean(
+            sysState?.purgedCurses?.gunSilence
+            || (Array.isArray(statData['特质']?.['自定义']) && statData['特质']['自定义'].includes('[系统法则]枪声寂灭豁免')),
+        ),
     };
+}
+
+// ==================== 法则净化：删除负面特质 & 消除枪声寂灭诅咒 ====================
+
+export const MVU_NEGATIVE_TRAIT_PURGE_COST = 150;
+export const MVU_GUN_SILENCE_PURGE_COST = 500;
+
+export const JMZQ_NEGATIVE_TRAIT_SPECIAL_MAP = {
+    '烟瘾': 'W:-2',
+    '嗜酒': 'E:-2',
+    '近视': 'P:-2',
+    '色盲': 'P:-2',
+    '幽闭恐惧': 'W:-2',
+    '口吃': 'C:-2',
+    '路痴': 'P:-2',
+    '洁癖': 'W:-2',
+    '夜盲': 'P:-2',
+    '嗜甜': 'W:-2',
+    '键盘侠': 'C:-2',
+    '拖延症': 'I:-1,W:-1',
+    '晕车': 'E:-1,A:-1',
+    '易胖体质': 'A:-2,E:-1',
+    '易瘦体质': 'S:-2,E:-1',
+    '过敏体质': 'E:-2',
+    '失眠症': 'E:-2,W:-1',
+    '晕血症': 'W:-2',
+    '听力受损': 'P:-2',
+    '哮喘': 'E:-2',
+    '胆小': 'W:-2',
+    '冲动': 'I:-2,W:-1',
+    '多疑': 'C:-2',
+    '幻听': 'W:-2',
+    '社交恐惧': 'C:-2',
+    '嗅觉缺失': 'P:-2',
+    '低血压': 'E:-2',
+    '暴食症': 'W:-2,E:-1',
+    '吝啬': 'C:-2',
+    '软弱': 'W:-2',
+    '槟榔成瘾': 'E:-1,W:-1',
+    '二次元': 'C:-1,I:-1',
+    '社畜': 'E:-1,W:-1',
+    '选择困难': 'I:-1,W:-1',
+    '恋爱脑': 'I:-2',
+    '摆烂': 'W:-2',
+    '慢性胃病': 'E:-2',
+    '情绪化': 'W:-2,C:-1',
+    '笨手笨脚': 'A:-2',
+    '体弱多病': 'E:-2,S:-2',
+    '药瘾': 'E:-2,W:-2',
+    '创伤后应激': 'W:-3',
+    '慢性病': 'E:-2',
+    '失明一目': 'P:-2,A:-1',
+    '记忆缺失': 'I:-2',
+    '糖尿病': 'E:-2',
+    '恐高': 'A:-2,W:-1',
+    '厌食症': 'S:-2,E:-2',
+    '偏执': 'C:-2,W:-1',
+    '关节炎': 'A:-2',
+    '赌狗': 'W:-2,C:-1',
+    '残疾': 'S:-2,A:-2',
+    '心脏病': 'E:-3',
+    '独腿': 'A:-2,S:-2',
+    '辐射病': 'E:-2,I:-1',
+    '癫痫': 'E:-2,W:-2',
+    '成瘾人格': 'W:-3',
+    '严重疤脸': 'C:-2',
+    '畏光': 'P:-2,W:-1',
+    '重度失眠': 'E:-2,W:-2',
+    '严重过敏': 'E:-3',
+    '独臂': 'S:-3,A:-2',
+    '精神分裂': 'W:-3,I:-2',
+    '失忆症': 'I:-3,W:-2',
+    '手抖': 'A:-3',
+    '慢性疼痛': 'E:-3,W:-2',
+    '半感染者': 'W:-3,E:-2',
+    '重度PTSD': 'W:-4,I:-2',
+    '晚期辐射病': 'E:-4,I:-2,W:-2',
+    '临终之躯': 'S:-3,E:-4,W:-2',
+    '夜盲重症': 'P:-3,A:-1',
+    '厄运体质': 'L:-2',
+    '血友病': 'E:-4,S:-1',
+    '重度幽闭恐惧': 'L:-3,A:-2',
+    '失语创伤': 'C:-4,L:-2',
+};
+
+const VALID_SPECIAL_KEYS = new Set(['S', 'P', 'E', 'C', 'I', 'A', 'L']);
+
+function parseTraitSpecialMods(rawStr) {
+    const mods = {};
+    if (!rawStr || typeof rawStr !== 'string') return mods;
+    for (const pair of rawStr.split(/[,，]/)) {
+        const [rawKey, rawVal] = pair.split(/[:：]/);
+        if (!rawKey || rawVal == null) continue;
+        let key = rawKey.trim().toUpperCase();
+        if (key === 'W') key = 'L';
+        const val = parseInt(rawVal.trim(), 10);
+        if (VALID_SPECIAL_KEYS.has(key) && Number.isFinite(val) && val !== 0) {
+            mods[key] = (mods[key] || 0) + val;
+        }
+    }
+    return mods;
+}
+
+export function getNegativeTraitSpecialRefund(traitName, statData) {
+    const name = String(traitName || '').trim();
+    if (!name) return {};
+    const detail = statData?.['特质']?.['自定义详情']?.[name];
+    const rawStr = JMZQ_NEGATIVE_TRAIT_SPECIAL_MAP[name]
+        || (typeof detail === 'object' && detail ? (detail['属性修正'] || detail.special || '') : '');
+    const mods = parseTraitSpecialMods(rawStr);
+    const refund = {};
+    for (const [k, v] of Object.entries(mods)) {
+        if (v < 0) refund[k] = Math.abs(v);
+    }
+    return refund;
+}
+
+function syncCoreMaxBySpecial(statData, changedKeys) {
+    const core = statData?.['核心状态'];
+    const sp = statData?.SPECIAL;
+    if (!core || !sp) return;
+    if (changedKeys.includes('E')) {
+        const newMax = Math.max(50, 100 + (Number(sp.E) || 0) * 5);
+        const delta = newMax - (Number(core.hp_max) || 100);
+        core.hp_max = newMax;
+        core.stamina_max = newMax;
+        if (delta > 0) {
+            core.hp_current = Math.min(newMax, (Number(core.hp_current) || 0) + delta);
+            core.stamina_current = Math.min(newMax, (Number(core.stamina_current) || 0) + delta);
+        }
+    }
+    if (changedKeys.includes('L')) {
+        const newSanMax = Math.max(50, 100 + (Number(sp.L) || 0) * 5);
+        const delta = newSanMax - (Number(core.sanity_max) || 100);
+        core.sanity_max = newSanMax;
+        if (delta > 0) {
+            core.sanity_current = Math.min(newSanMax, (Number(core.sanity_current) || 0) + delta);
+        }
+    }
+}
+
+export function purgeMvuNegativeTrait(statData, sysState, traitName, { cost = MVU_NEGATIVE_TRAIT_PURGE_COST } = {}) {
+    if (!isJmzqStatData(statData)) return { ok: false, reason: '当前对话未检测到《缄默之秋3.5》MVU 数据' };
+    const name = String(traitName || '').trim();
+    if (!name) return { ok: false, reason: '未指定要净化的负面特质' };
+
+    const negList = statData['特质']?.['负面'];
+    if (!Array.isArray(negList) || !negList.includes(name)) {
+        return { ok: false, reason: `当前角色卡未持有负面特质【${name}】` };
+    }
+    const finalCost = Math.max(0, Math.floor(Number(cost) || 0));
+    if (sysState.points < finalCost) {
+        return { ok: false, reason: `通用点不足（净化需 ${finalCost} 点，当前 ${sysState.points}）` };
+    }
+
+    const refund = getNegativeTraitSpecialRefund(name, statData);
+
+    sysState.points -= finalCost;
+    sysState.totalPointsSpent = (Number(sysState.totalPointsSpent) || 0) + finalCost;
+    statData['特质']['负面'] = negList.filter((t) => t !== name);
+    if (statData['特质']?.['自定义详情']?.[name]) {
+        delete statData['特质']['自定义详情'][name];
+    }
+
+    const appliedMap = {};
+    let overflowFreePoints = 0;
+    if (statData.SPECIAL && Object.keys(refund).length > 0) {
+        const changedKeys = [];
+        for (const [spKey, addVal] of Object.entries(refund)) {
+            const curVal = Number(statData.SPECIAL[spKey]) || 0;
+            const newVal = curVal + addVal;
+            const applied = Math.max(0, newVal - curVal);
+            statData.SPECIAL[spKey] = newVal;
+            if (applied > 0) {
+                appliedMap[spKey] = applied;
+                changedKeys.push(spKey);
+            }
+        }
+        if (overflowFreePoints > 0) {
+            sysState.freeAttrPoints = (Number(sysState.freeAttrPoints) || 0) + overflowFreePoints;
+        }
+        if (changedKeys.length > 0) {
+            syncCoreMaxBySpecial(statData, changedKeys);
+        }
+    }
+
+    const refundParts = Object.entries(appliedMap).map(([k, v]) => `${k}+${v}`);
+    const extraParts = [];
+    if (refundParts.length > 0) extraParts.push(`返还属性 ${refundParts.join('、')}`);
+    if (overflowFreePoints > 0) extraParts.push(`溢出 ${overflowFreePoints} 点转为自由属性点`);
+    const refundNote = extraParts.length > 0 ? `（${extraParts.join('，')}）` : '';
+
+    const msg = `消耗 ${finalCost} 通用点，已从 MVU 特质栏永久净化删除负面特质【${name}】${refundNote}！`;
+    addLog(sysState, 'system', msg);
+    pushPendingAction(sysState, `宿主消耗 ${finalCost} 通用点彻底清除了负面特质【${name}】${refundNote}`);
+    return {
+        ok: true,
+        cost: finalCost,
+        traitName: name,
+        refunded: appliedMap,
+        overflowFreePoints,
+        message: msg,
+    };
+}
+
+export function purgeGunSilenceCurse(statData, sysState, { cost = MVU_GUN_SILENCE_PURGE_COST } = {}) {
+    if (!isJmzqStatData(statData)) return { ok: false, reason: '当前对话未检测到《缄默之秋3.5》MVU 数据' };
+    const customList = statData['特质']?.['自定义'];
+    const already = Boolean(
+        sysState?.purgedCurses?.gunSilence
+        || (Array.isArray(customList) && customList.includes('[系统法则]枪声寂灭豁免')),
+    );
+    if (already) {
+        return { ok: false, reason: '【枪声寂灭】诅咒已永久消除，无需重复操作' };
+    }
+    const finalCost = Math.max(0, Math.floor(Number(cost) || 0));
+    if (sysState.points < finalCost) {
+        return { ok: false, reason: `通用点不足（消除诅咒需 ${finalCost} 点，当前 ${sysState.points}）` };
+    }
+
+    sysState.points -= finalCost;
+    sysState.totalPointsSpent = (Number(sysState.totalPointsSpent) || 0) + finalCost;
+    if (!sysState.purgedCurses || typeof sysState.purgedCurses !== 'object') sysState.purgedCurses = {};
+    sysState.purgedCurses.gunSilence = true;
+
+    statData['特质'] = statData['特质'] || { 正面: [], 负面: [], 中性: [], 自定义: [], 自定义详情: {} };
+    if (!Array.isArray(statData['特质']['自定义'])) statData['特质']['自定义'] = [];
+    if (!Array.isArray(statData['特质']['正面'])) statData['特质']['正面'] = [];
+    statData['特质']['自定义详情'] = statData['特质']['自定义详情'] || {};
+
+    const traitKey = '[系统法则]枪声寂灭豁免';
+    if (!statData['特质']['自定义'].includes(traitKey)) {
+        statData['特质']['自定义'].push(traitKey);
+    }
+    statData['特质']['自定义详情'][traitKey] = {
+        描述: '【万界系统·至高法则覆写】已永久消除地狱模式「枪声寂灭」热武器诅咒绑定。宿主持有、改装与使用任何枪械/热兵器/哨戒塔均彻底免疫血肉、感官、精神反噬代价及诅咒追踪印记。',
+        属性修正: '',
+        战斗常驻效果: '永久免疫地狱模式「枪声寂灭」热武器诅咒代价与追踪印记（物理枪声噪音仍正常计算）',
+    };
+
+    const msg = `消耗 ${finalCost} 通用点，已永久消除地狱模式【枪声寂灭】诅咒并写入 MVU 豁免法则！`;
+    addLog(sysState, 'system', msg);
+    pushPendingAction(sysState, `宿主消耗 ${finalCost} 通用点动用系统至高权限，永久消除了地狱模式【枪声寂灭】热武器诅咒`);
+    return { ok: true, cost: finalCost, message: msg };
 }
 
 // ==================== SPECIAL 加点 & 末日急救 ====================
@@ -524,17 +887,14 @@ export function allocateMvuSpecial(statData, sysState, spKey, amount = 1) {
         return { ok: false, reason: `自由属性点不足（需要 ${count}，当前 ${sysState.freeAttrPoints}）` };
     }
     const curVal = Number(statData.SPECIAL[spKey]) || 0;
-    if (curVal >= 10) {
-        return { ok: false, reason: `SPECIAL.${spKey} 已达传说上限 10` };
-    }
-    const actualAdd = Math.min(count, 10 - curVal);
+    const actualAdd = count;
     sysState.freeAttrPoints -= actualAdd;
     statData.SPECIAL[spKey] = curVal + actualAdd;
 
     // 同步按卡内公式重算上限
     const core = statData['核心状态'];
     if (spKey === 'E' && core) {
-        const newMax = clamp(100 + statData.SPECIAL.E * 5, 50, 150);
+        const newMax = Math.max(50, 100 + statData.SPECIAL.E * 5);
         const delta = newMax - (Number(core.hp_max) || 100);
         core.hp_max = newMax;
         core.stamina_max = newMax;
@@ -544,7 +904,7 @@ export function allocateMvuSpecial(statData, sysState, spKey, amount = 1) {
         }
     }
     if (spKey === 'L' && core) {
-        const newSanMax = clamp(100 + statData.SPECIAL.L * 5, 50, 150);
+        const newSanMax = Math.max(50, 100 + statData.SPECIAL.L * 5);
         const delta = newSanMax - (Number(core.sanity_max) || 100);
         core.sanity_max = newSanMax;
         if (delta > 0) {
@@ -1093,10 +1453,54 @@ function scaleDistanceLabel(distStr, bonus) {
     return `${m[1].trim()}(${nextVal})`;
 }
 
+export function scalePassiveEffectText(baseText, sysLv) {
+    let text = String(baseText || '')
+        .replace(/\[Lv\.\d+\/10强化:[^\]]*\]\s*/g, '')
+        .replace(/\s*【Lv\.\d+[^】]*质变：[^】]*】/g, '')
+        .trim();
+    const lv = clamp(Math.floor(Number(sysLv) || 1), 1, 10);
+    if (!text || lv <= 1) return text;
+
+    const stepMatch = text.match(/每升\s*1\s*级[^0-9]{0,6}\+?\s*(\d+)\s*%/);
+    const pctStep = stepMatch ? Math.max(1, Number(stepMatch[1])) : 5;
+
+    const placeholders = [];
+    text = text.replace(/（[^）]*每升[^）]*）|\([^)]*每升[^)]*\)/g, (m) => {
+        const idx = placeholders.length;
+        placeholders.push(m);
+        return `__PASSIVE_PH_${idx}__`;
+    });
+
+    text = text.replace(/(\d+(?:\.\d+)?)%/g, (_, num) => {
+        const nextPct = Math.min(75, Math.round(Number(num) + (lv - 1) * pctStep));
+        return `${nextPct}%`;
+    });
+
+    const delta = Math.floor(lv / 2);
+    text = text.replace(/(?<![A-Za-z0-9.])([+-])\s*(\d+)(?!\s*%)(?!\s*\/)/g, (_, sign, num) => {
+        const baseNum = Number(num);
+        const nextVal = sign === '+'
+            ? Math.min(8, baseNum + delta)
+            : Math.min(6, baseNum + delta);
+        return `${sign}${nextVal}`;
+    });
+
+    text = text.replace(/__PASSIVE_PH_(\d+)__/g, (_, i) => placeholders[Number(i)] || '');
+
+    if (lv >= 10) {
+        text += ' 【Lv.10圆满质变：极境常驻，免疫常规同源失误/低级动摇】';
+    } else if (lv >= 7) {
+        text += ` 【Lv.${lv}大师质变：同领域对抗低阶目标享优势/豁免保底】`;
+    } else if (lv >= 4) {
+        text += ` 【Lv.${lv}精进质变：对应领域负面环境/状态惩罚再降一档】`;
+    }
+    return text.trim();
+}
+
 function buildQuantitativePassiveSpec(skill, sysLv) {
     const text = `${skill?.name || ''} ${skill?.desc || ''}`;
-    const bonus = 1 + Math.ceil(sysLv / 2); // Lv.1:+2, Lv.2:+2, Lv.3:+3 ... Lv.10:+6
-    const pct = 20 + sysLv * 5;              // Lv.1:25%, Lv.2:30% ... Lv.10:70%
+    const bonus = clamp(1 + Math.floor(sysLv / 2), 1, 8);
+    const pct = Math.min(75, 15 + (sysLv - 1) * 5);
     if (/心志|意志|精神|理智|san|恐慌|动摇|冷静|神经|灵魂/i.test(text)) {
         return {
             attr: 'L',
@@ -1214,14 +1618,12 @@ export function materializeSkillToMvu(statData, skill) {
             const passiveEffects = {};
             const baseEff = Object.keys(effects).length > 0 ? effects : { [skill.name]: skill.desc || '系统按主卡规范预生成的被动技能' };
             for (const [ek, ev] of Object.entries(baseEff)) {
-                const cleanEv = String(ev || '').replace(/\[Lv\.\d+\/10强化:[^\]]*\]\s*/g, '').trim();
-                passiveEffects[ek] = sysLv >= 2
-                    ? `[Lv.${sysLv}/10强化: 常驻加成倍率+${(sysLv - 1) * 15}%] ${cleanEv}`
-                    : cleanEv;
+                passiveEffects[ek] = scalePassiveEffectText(ev, sysLv);
             }
             const nextPassiveTags = tags.some((t) => /^系统阶位\s*:/.test(t))
                 ? upsertTagPrefix(tags, '系统阶位: ', `Lv.${sysLv}/10`)
                 : [...tags, `系统阶位: Lv.${sysLv}/10`];
+            const scaledDesc = scalePassiveEffectText(skill.desc || '', sysLv);
             statData['技能'][skill.name] = {
                 level: lv,
                 category: catStr,
@@ -1229,7 +1631,7 @@ export function materializeSkillToMvu(statData, skill) {
                 cost: '',
                 tags: nextPassiveTags,
                 effects: passiveEffects,
-                desc: `【系统被动·${skill.rarity || '稀有'} Lv.${sysLv}/10】${skill.desc || ''}`,
+                desc: `【系统被动·${skill.rarity || '稀有'} Lv.${sysLv}/10】${scaledDesc}`,
             };
         } else {
             const baseCost = existing?.cost || spec.cost || '动作: 8体力';
@@ -1344,7 +1746,7 @@ function upsertBagItemEntry(statData, name, entry) {
 export function isThrowableItem(name = '', desc = '') {
     const text = `${name} ${desc}`;
     if (/发射器|火箭筒|榴弹枪|枪|炮|图纸|蓝图|设计图|配方/.test(name)) return false;
-    return /手雷|手榴弹|破片雷|高爆雷|燃烧瓶|莫洛托夫|闪光弹|震爆弹|烟雾弹|催泪弹|毒气弹|震撼弹|铝热弹|炸药包|诱饵|飞刀|飞镖|一次性投掷物/.test(text);
+    return /手雷|手榴弹|破片雷|高爆雷|地雷|阔剑|诡雷|遥控炸弹|定时炸弹|C4|炸药|燃烧瓶|莫洛托夫|闪光弹|震爆弹|烟雾弹|催泪弹|毒气弹|震撼弹|铝热弹|炸药包|诱饵|飞刀|飞镖|一次性投掷物/.test(text);
 }
 
 export function buildThrowableMvuItem(item, { qty = 1, quality = '普通', origin = '原品民用', scale = 1 } = {}) {
@@ -1357,7 +1759,7 @@ export function buildThrowableMvuItem(item, { qty = 1, quality = '普通', origi
 
     let emoji = '💣';
     let weight = 0.35;
-    let distLabel = '有效距离: 近中程(12)';
+    let distLabel = '有效距离: 近距(6)';
     let tags;
     let moveKey = '拉环投掷';
     let unit = '枚';
@@ -1365,10 +1767,10 @@ export function buildThrowableMvuItem(item, { qty = 1, quality = '普通', origi
     if (/燃烧瓶|莫洛托夫|铝热/.test(text)) {
         emoji = '🔥';
         weight = 0.5;
-        distLabel = '有效距离: 近中程(10)';
+        distLabel = '有效距离: 近距(6)';
         moveKey = '点燃投掷';
         unit = '瓶';
-        tags = ['投掷物', rangeLabel, distLabel, `攻击: ${Math.round(28 * scale)}`, '伤害类型: 火焰', '噪音: 高'];
+        tags = ['投掷物', rangeLabel, distLabel, `攻击: ${pickRange(60, 95, quality)}`, '伤害类型: 火焰', '理化毁灭', '噪音: 高'];
     } else if (/闪光|震爆|震撼/.test(text)) {
         emoji = '⚡';
         weight = 0.35;
@@ -1382,21 +1784,31 @@ export function buildThrowableMvuItem(item, { qty = 1, quality = '普通', origi
     } else if (/诱饵/.test(text)) {
         emoji = '🎯';
         weight = 0.5;
-        distLabel = '有效距离: 近中程(15)';
+        distLabel = '有效距离: 近距(6)';
         moveKey = '投掷诱饵';
         tags = ['投掷物', '诱饵', rangeLabel, distLabel, '噪音: 低'];
+    } else if (/地雷|阔剑|诡雷|遥控炸弹|定时炸弹|C4|炸药包|炸药/.test(text)) {
+        emoji = '💣';
+        weight = /阔剑|定向/.test(text) ? 0.55 : 0.8;
+        const isDirectional = /阔剑|定向/.test(text);
+        const mineRange = isDirectional ? '范围: 近距(6)+扇形(所有)' : '范围: 近距(4)+圆(所有)';
+        distLabel = '有效距离: 近距(2)';
+        moveKey = isDirectional ? '布设定向起爆' : '布设引爆';
+        unit = '枚';
+        tags = ['投掷物', '陷阱', mineRange, distLabel, `攻击: ${pickRange(95, 160, quality)}`, `穿透: ${pickRange(60, 80, quality)}%`, '伤害类型: 爆炸物理', '理化毁灭', '噪音: 震耳'];
     } else if (/飞刀|飞镖/.test(text)) {
         emoji = '🗡️';
         weight = 0.25;
-        distLabel = '有效距离: 近中程(10)';
+        distLabel = '有效距离: 近距(6)';
         moveKey = '掷出飞刃';
         unit = '把';
-        tags = ['投掷物', '单体(敌方)', distLabel, `攻击: ${Math.round(18 * scale)}`, '伤害类型: 穿刺', '噪音: 无声'];
+        tags = ['投掷物', '单体(敌方)', distLabel, `攻击: ${originTier(origin) === '民用' ? pickRange(10, 18, quality) : pickRange(20, 28, quality)}`, '伤害类型: 穿刺', '噪音: 无声'];
     } else {
-        tags = ['投掷物', rangeLabel, distLabel, `攻击: ${Math.round(35 * scale)}`, '伤害类型: 爆炸物理', '噪音: 震耳'];
+        tags = ['投掷物', rangeLabel, distLabel, `攻击: ${pickRange(95, 160, quality)}`, `穿透: ${pickRange(60, 80, quality)}%`, '伤害类型: 爆炸物理', '理化毁灭', '噪音: 震耳'];
     }
 
-    const scopeBracket = tags.includes('单体(敌方)') ? '[单体(敌方)]' : `[${rangeLabel}]`;
+    const scopeTag = tags.find((t) => t.startsWith('范围:'));
+    const scopeBracket = tags.includes('单体(敌方)') ? '[单体(敌方)]' : `[${scopeTag || rangeLabel}]`;
     return {
         emoji,
         count: qty,
@@ -1495,7 +1907,13 @@ export function materializeItemToMvu(statData, item, { qty = 1, forceBag = false
             return { ok: true, targetPath: `/物品/${item.name}`, message: `载具核心【${item.name}】×${qty} 已移入终端背包（现有 ${total} 件）！` };
         }
         const vType = inferVehicleType(item.name, item.desc);
-        const maxDur = Math.round(650 * scale);
+        const vProf = cardVehicleProfile(vType, item.name, item.desc, item.rarity);
+        const dText = String(item.desc || '');
+        const durMatch = dText.match(/耐久\s*[:：]?\s*(\d+)/);
+        const spdMatch = dText.match(/(?:有效)?速度\s*[:：]?\s*(\d+)/);
+        const defMatch = dText.match(/(?:车防|防御)\s*[:：]?\s*(\d+)/);
+        const atkMatch = dText.match(/(?:冲撞攻击|冲撞|攻击)\s*[:：]?\s*(\d+)/);
+        const maxDur = durMatch ? Number(durMatch[1]) : vProf.durability;
         statData['载具'] = statData['载具'] || {};
         statData['载具'][item.name] = {
             type: vType,
@@ -1512,14 +1930,14 @@ export function materializeItemToMvu(statData, item, { qty = 1, forceBag = false
             fuel_type: /电|脉冲|光/.test(item.name + item.desc) ? '电力' : '汽油',
             mileage: 0,
             '性能': {
-                '速度': Math.round(70 + 18 * scale),
-                '防御': Math.round(25 * scale),
-                '攻击': Math.round(18 * scale),
+                '速度': spdMatch ? Number(spdMatch[1]) : Math.round(70 + 18 * scale),
+                '防御': defMatch ? Number(defMatch[1]) : vProf.def,
+                '攻击': atkMatch ? Number(atkMatch[1]) : vProf.atk,
                 '载重': Math.round(180 * scale),
                 '描述': item.desc || '系统具现的高机动末日载具。',
             },
             location: statData['环境']?.location || '主角当前所在位置附近',
-            storage: {},
+            storage: { '载具配件': {} },
             '配件': {},
         };
         return { ok: true, targetPath: `/载具/${item.name}`, message: `载具【${item.name}】已停放至当前位置并写入 MVU 载具栏！` };
@@ -1618,6 +2036,7 @@ function inferArcBlueprintMaterials(targetName, targetCategory, desc, scale = 1)
     if (cat === '制造图纸') {
         const spec = item.blueprintSpec || {};
         const targetName = spec.targetName || item.name.replace(/(制造)?(图纸|蓝图|设计图|配方)$/g, '').trim() || `${item.name}·成品`;
+        const targetDesc = deriveBlueprintTargetDesc(targetName, item.desc, item.mvuSpec, spec.targetDesc || item.targetDesc);
         const isVeh = spec.targetCategory === '载具机甲';
         const fallbackMeta = inferArcBlueprintMaterials(targetName, spec.targetCategory, item.desc, scale);
         const rawSpec = item.mvuSpec && typeof item.mvuSpec === 'object' ? item.mvuSpec : null;
@@ -1665,7 +2084,7 @@ function inferArcBlueprintMaterials(targetName, targetCategory, desc, scale = 1)
             '产出名称': targetName,
             '产出数量': 1,
             '描述': `【系统图纸】${item.desc}`,
-            '产出描述': item.desc,
+            '产出描述': targetDesc,
             '配方提示': '来自万界至高系统的制造蓝图',
             '重量': finalWeight,
         };
@@ -1680,7 +2099,7 @@ function inferArcBlueprintMaterials(targetName, targetCategory, desc, scale = 1)
             statData['图谱库'][targetName] = {
                 '通用品类': finalCategory,
                 '材料': finalMaterials,
-                '产出属性': `${finalCategory}｜${quality}品质｜${finalWeight}KG｜完整度100｜${item.desc || '系统图纸收录'}`,
+                '产出属性': `${finalCategory}｜${quality}品质｜${finalWeight}KG｜完整度100｜${targetDesc}`,
                 '来源': '图纸收录',
                 '品质': quality,
                 '产出数量': 1,
@@ -1720,7 +2139,7 @@ function inferArcBlueprintMaterials(targetName, targetCategory, desc, scale = 1)
                 tags: ['车体改装'],
                 effects: {},
                 detail: `【系统具现·${quality}】${item.desc}`,
-                stats: { '速度': pType === '引擎' ? 15 : 0, '防御': pType === '装甲' ? 15 : 0, '攻击': 0, '载重': pType === '后备箱' ? 80 : 0 },
+                stats: { '速度': pType === '引擎' ? 15 : 0, '防御': pType === '装甲' ? pickRange(15, 40, item.rarity) : 0, '攻击': /牛栏|撞角|尖刺|撞板/.test(item.name + (item.desc || '')) ? pickRange(25, 50, item.rarity) : 0, '载重': pType === '后备箱' ? 80 : 0 },
             };
             return { ok: true, targetPath: `/物品/载具配件/${item.name}`, message: `车载配件【${item.name}】已存入 MVU /物品/载具配件！` };
         }
@@ -1848,8 +2267,9 @@ function inferArcBlueprintMaterials(targetName, targetCategory, desc, scale = 1)
 
         let obj;
         if (kind === 'firearm') {
+            const prof = cardFirearmProfile(item.name, item.desc, item.rarity, origin);
             const caliber = inferCaliber(item.name, item.desc);
-            const atk = Math.round(28 * scale);
+            const atk = prof.atk;
             const mag = caliber === '12号霰弹' ? 8 : caliber === '.338狙击弹' ? 5 : 30;
             obj = {
                 emoji: '🔫',
@@ -1872,14 +2292,15 @@ function inferArcBlueprintMaterials(targetName, targetCategory, desc, scale = 1)
                     `攻击: ${atk}`,
                     '关联属性: P',
                     '伤害类型: 弹道物理',
-                    `穿透: ${Math.round(15 * scale)}%`,
-                    `有效距离: ${slot === '副手' ? '中近距(12)' : '中远程(24)'}`,
+                    ...(prof.pen > 0 ? [`穿透: ${prof.pen}%`] : []),
+                    `有效距离: ${prof.dist}`,
                     `口径: ${caliber}`,
                     `弹容: ${mag}`,
                     /消音/.test(item.name + item.desc) ? '噪音: 低(消音)' : '噪音: 高',
+                    ...prof.extra,
                 ],
                 effects: {
-                    '精准射击': `[消耗: 攻击: 5体力, 2发弹药] [单体(敌方)] [有效距离: ${slot === '副手' ? '中近距(12)' : '中远程(24)'}] 稳定瞄准后射击，精准打击目标要害`,
+                    '精准射击': `[消耗: 攻击: 5体力, 2发弹药] [单体(敌方)] [有效距离: ${prof.dist}] 稳定瞄准后射击，精准打击目标要害`,
                 },
                 detail: `【系统具现·${quality}】${item.desc}`,
             };
@@ -1902,7 +2323,7 @@ function inferArcBlueprintMaterials(targetName, targetCategory, desc, scale = 1)
             };
             statData['物品'][caliber].count += mag * 2;
         } else if (kind === 'bow') {
-            const atk = Math.round(24 * scale);
+            const atk = pickRange(30, 44, item.rarity);
             const arrowCaliber = '箭矢';
             obj = {
                 emoji: '🏹',
@@ -1924,12 +2345,12 @@ function inferArcBlueprintMaterials(targetName, targetCategory, desc, scale = 1)
                     `攻击: ${atk}`,
                     '关联属性: P',
                     '伤害类型: 穿刺',
-                    '有效距离: 中距(18)',
+                    '有效距离: 近中程(14)',
                     `口径: ${arrowCaliber}`,
                     '噪音: 无声',
                 ],
                 effects: {
-                    '静默狙射': '[消耗: 攻击: 5体力, 1发弹药] [单体(敌方)] [有效距离: 中距(18)] 无声发射箭矢精准穿刺目标要害',
+                    '静默狙射': '[消耗: 攻击: 5体力, 1发弹药] [单体(敌方)] [有效距离: 近中程(14)] 无声发射箭矢精准穿刺目标要害',
                 },
                 detail: `【系统具现·${quality}】${item.desc}`,
             };
@@ -1950,11 +2371,12 @@ function inferArcBlueprintMaterials(targetName, targetCategory, desc, scale = 1)
                 detail: '系统随弓弩配发的箭矢。',
             });
         } else if (kind === 'melee') {
-            const atk = Math.round(22 * scale);
+            const mp = cardMeleeProfile(item.name, subKind, item.rarity, origin, item.desc);
+            const atk = mp.atk;
             const isPolearm = subKind === 'polearm';
             const isBlunt = subKind === 'blunt';
             const dmgType = isPolearm ? '穿刺' : isBlunt ? '钝击' : '斩击';
-            const effDist = isPolearm ? '近距(2)' : '贴身(1)';
+            const effDist = mp.dist;
             const moveName = isPolearm ? '贯喉突刺' : isBlunt ? '重击砸落' : '凌厉斩击';
             const moveDesc = isPolearm
                 ? '挺枪疾刺，凭借长柄优势在中近距离精准贯穿目标要害'
@@ -1989,32 +2411,70 @@ function inferArcBlueprintMaterials(targetName, targetCategory, desc, scale = 1)
             };
         } else {
             const isStorage = /储物|空间|背包/.test(item.name + item.desc);
-            const carryBonus = isStorage ? Math.round(35 * scale) : 0;
-            obj = {
-                emoji: isStorage ? '💍' : '🛡️',
-                count: 1,
-                quality,
-                origin,
-                weight: isStorage ? 0.1 : 2.2,
-                condition: 100,
-                category: '护甲衣物',
-                slot,
-                cumbersomeness: isStorage ? 0 : 1.5,
-                cumbersomeness_offset: isStorage ? 1.5 : 0,
-                carry_bonus: carryBonus,
-                tags: [
-                    '防具',
-                    ...(isStorage ? ['携行具', `负重扩容: +${carryBonus}`] : []),
-                    `防御: ${Math.round(8 * scale)}`,
-                    `累赘度: ${isStorage ? 0 : 1.5}`,
-                    `防刺防咬: ${clamp(Math.round(25 * scale), 15, 90)}%`,
-                    `感染阻断: ${clamp(Math.round(20 * scale), 10, 85)}%`,
-                ],
-                effects: {
-                    '系统防护': item.desc || '提供末世全方位防护或空间携行扩容。',
-                },
-                detail: `【系统具现·${quality}】${item.desc}`,
-            };
+            if (isStorage) {
+                const cg = cardCarryGearProfile(origin);
+                obj = {
+                    emoji: '💍',
+                    count: 1,
+                    quality,
+                    origin,
+                    weight: 0.1,
+                    condition: 100,
+                    category: '护甲衣物',
+                    slot,
+                    cumbersomeness: cg.cumber,
+                    cumbersomeness_offset: cg.offset,
+                    carry_bonus: cg.carry,
+                    tags: [
+                        '防具',
+                        '携行具',
+                        `负重扩容: +${cg.carry}`,
+                        `累赘抵消: ${cg.offset}`,
+                        `累赘度: ${cg.cumber}`,
+                    ],
+                    effects: {
+                        '系统防护': item.desc || '提供末世全方位防护或空间携行扩容。',
+                    },
+                    detail: `【系统具现·${quality}】${item.desc}`,
+                };
+            } else {
+                const ap = cardArmorProfile(slot, item.rarity, origin, item.name, item.desc);
+                const armorText = `${item.name} ${item.desc || ''}`;
+                let coverTag = '';
+                if (slot === '躯干' && /动力甲|动力装甲|全身甲|全身护甲|全身防化服|防化服|防护服|外骨骼战甲|机甲战衣|纳米战衣|连体战衣/.test(armorText)) {
+                    const noHead = /无头盔|半身/.test(armorText);
+                    coverTag = noHead ? '覆盖部位: 颈部/手部/腰胯/腿部/足部' : '覆盖部位: 头部/面部/颈部/手部/腰胯/腿部/足部';
+                } else if (slot === '躯干' && /连体衣|连体服|作战服套装|重型防暴服/.test(armorText)) {
+                    coverTag = '覆盖部位: 腰胯/腿部/手部';
+                } else if (slot === '头部' && /全覆式头盔|封闭式头盔|防暴头盔|宇航头盔|面甲头盔/.test(armorText)) {
+                    coverTag = '覆盖部位: 面部';
+                }
+                obj = {
+                    emoji: '🛡️',
+                    count: 1,
+                    quality,
+                    origin,
+                    weight: 2.2,
+                    condition: 100,
+                    category: '护甲衣物',
+                    slot,
+                    cumbersomeness: ap.cumber,
+                    cumbersomeness_offset: 0,
+                    carry_bonus: 0,
+                    tags: [
+                        '防具',
+                        ...(coverTag ? [coverTag] : []),
+                        `防御: ${ap.def}`,
+                        `累赘度: ${ap.cumber}`,
+                        `防刺防咬: ${ap.biteProof}%`,
+                        `感染阻断: ${ap.infectBlock}%`,
+                    ],
+                    effects: {
+                        '系统防护': item.desc || '提供末世全方位防护或空间携行扩容。',
+                    },
+                    detail: `【系统具现·${quality}】${item.desc}`,
+                };
+            }
         }
 
         if (forceBag) {
@@ -2154,12 +2614,12 @@ export function transferAllBagItemsToMvu(statData, sysState, { deferDeduct = fal
 
     const deductors = [];
     for (const item of list) {
-        if (item.category === '制造图纸' || ['主动技能', '被动技能', '异能血统'].includes(item.category)) continue;
+        if (['制造图纸', '主动技能', '被动技能', '异能血统', '载具机甲', '义体改造'].includes(item.category)) continue;
         const r = transferItemToMvu(statData, sysState, item.id, { target: 'bag', deferDeduct: true });
         if (r.ok && r.commitDeduct) deductors.push(r.commitDeduct);
     }
     if (deductors.length === 0) {
-        return { ok: false, reason: '没有可直接移入终端背包的物资或装备（图纸/技能书请先研读学习）' };
+        return { ok: false, reason: '没有可直接移入终端背包的物资或装备（载具/义体/图纸/技能书请单独部署或研读）' };
     }
     const commitDeduct = () => {
         for (const fn of deductors) fn();
@@ -2260,7 +2720,7 @@ export function upgradeMatterReconstruct(statData, sysState) {
     const newTier = curTier + 1;
     sysState.mvuTraitTiers[mrKey] = newTier;
 
-    // 按阶位增量真实提升 SPECIAL 属性（上限 10）
+    // 按阶位增量真实提升 SPECIAL 属性（已解除 10 点上限）
     statData.SPECIAL = statData.SPECIAL || {};
     const tierDeltaMap = {
         2: { I: 1 },
@@ -2271,7 +2731,7 @@ export function upgradeMatterReconstruct(statData, sysState) {
     const gainedParts = [];
     for (const [k, delta] of Object.entries(tierDeltaMap[newTier] || {})) {
         const before = Number(statData.SPECIAL[k]) || 0;
-        const after = clamp(before + delta, -10, 10);
+        const after = Math.max(-10, before + delta);
         statData.SPECIAL[k] = after;
         if (after > before) gainedParts.push(`${k}+${after - before}(${after})`);
     }

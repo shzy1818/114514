@@ -18,6 +18,7 @@ import {
     learnOrUpgradeSkill,
     getAllShopItems,
     buyShopItem,
+    syncSupplyCatalogFromStateAndMvu,
     useInventoryItem,
     getEffectiveAttributes,
     getEquipActionLabels,
@@ -32,6 +33,8 @@ import {
     buildSystemPromptText,
     parseSystemTags,
     extractPlotTriggerTags,
+    addStructuredQuest,
+    addStructuredAchievement,
     addLog,
     uid,
     getTitleEffect,
@@ -54,6 +57,8 @@ import {
     buildSystemAskMessages,
     parseSubApiItemsPayload,
     parseSubApiSkillPayload,
+    parseQuestGenJson,
+    parseAchievementGenJson,
     hasSystemTags,
     detectBoundWorldbookName,
     fetchAvailableWorldbookNames,
@@ -88,7 +93,18 @@ import {
     materializeSkillToMvu,
     syncMvuCompletedTasks,
     syncActiveTitleToMvu,
+    MVU_NEGATIVE_TRAIT_PURGE_COST,
+    MVU_GUN_SILENCE_PURGE_COST,
+    purgeMvuNegativeTrait,
+    purgeGunSilenceCurse,
 } from './mvu_bridge.js';
+import {
+    ensureCharacterBlueprintWorldbook,
+    syncBlueprintToCharacterWorldbook,
+    syncAllBlueprintsToCharacterWorldbook,
+    buildCharacterBlueprintWbName,
+    hydrateBlueprintCodexCache,
+} from './blueprint_codex.js';
 
 let activeTab = 'status';
 let activeSkillFilter = 'all';
@@ -436,6 +452,33 @@ function formatAttrBonuses(bonuses) {
         .join('');
 }
 
+function renderMvuSpecPreview(spec, { compact = false } = {}) {
+    if (!spec || typeof spec !== 'object') return '';
+    const tags = Array.isArray(spec.tags) ? spec.tags.filter(Boolean) : [];
+    const effects = spec.effects && typeof spec.effects === 'object' ? Object.entries(spec.effects) : [];
+    const cost = String(spec.cost || '').trim();
+    const skillType = String(spec.skillType || '').trim();
+    if (!tags.length && !effects.length && !cost && !skillType) return '';
+
+    const metaParts = [];
+    if (skillType) metaParts.push(`类型：${escapeHtml(skillType)}`);
+    if (cost) metaParts.push(`消耗：${escapeHtml(cost)}`);
+
+    const shownEffects = compact ? effects.slice(0, 2) : effects;
+    const effHtml = shownEffects.map(([k, v]) => `<div><b style="color:#7dd3fc;">${escapeHtml(k)}</b>：${escapeHtml(String(v || ''))}</div>`).join('');
+    const tagHtml = tags.length > 0
+        ? `<div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:3px;">${tags.map((t) => `<span style="padding:1px 5px;border-radius:4px;background:rgba(56,189,248,0.12);border:1px solid rgba(56,189,248,0.25);color:#bae6fd;">${escapeHtml(String(t))}</span>`).join('')}</div>`
+        : '';
+
+    return `
+        <div style="margin-top:6px;padding:6px 8px;border-radius:6px;background:rgba(15,23,42,0.55);border:1px solid rgba(56,189,248,0.22);font-size:11px;line-height:1.5;color:#cbd5e1;">
+            ${metaParts.length > 0 ? `<div style="color:#93c5fd;margin-bottom:2px;">${metaParts.join(' · ')}</div>` : ''}
+            ${effHtml}
+            ${tagHtml}
+        </div>
+    `;
+}
+
 function renderMvuConsoleHtml(state, mvuDigest) {
     if (!mvuDigest) return '';
     const settings = getGlobalSettings();
@@ -467,7 +510,7 @@ function renderMvuConsoleHtml(state, mvuDigest) {
                 <div class="wns-special-grid">
                     ${JMZQ_SPECIAL_KEYS.map((item) => {
                         const val = sp[item.key] ?? 0;
-                        const canAdd = state.freeAttrPoints >= 1 && val < 10;
+                        const canAdd = state.freeAttrPoints >= 1;
                         return `
                             <div class="wns-special-cell" title="${escapeHtml(item.desc)}">
                                 <div>
@@ -488,6 +531,23 @@ function renderMvuConsoleHtml(state, mvuDigest) {
                             ${escapeHtml(act.label)} (${act.cost}点)
                         </button>
                     `).join('')}
+                </div>
+            </div>
+            <div style="margin-top:8px;padding-top:8px;border-top:1px dashed rgba(148,163,184,0.25);">
+                <div class="wns-muted" style="margin-bottom:5px;">系统法则净化（删除负面特质 / 消除地狱模式【枪声寂灭】诅咒）</div>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                    ${(mvuDigest.negativeTraits || []).length > 0
+                        ? mvuDigest.negativeTraits.map((tr) => `
+                            <button class="wns-btn rose" data-action="mvu-purge-neg-trait" data-trait="${escapeHtml(tr)}" title="从 MVU 特质栏永久删除负面特质【${escapeHtml(tr)}】" ${state.points >= MVU_NEGATIVE_TRAIT_PURGE_COST ? '' : 'disabled'}>
+                                ✨ 净化「${escapeHtml(tr)}」(${MVU_NEGATIVE_TRAIT_PURGE_COST}点)
+                            </button>
+                        `).join('')
+                        : '<span class="wns-muted" style="color:#6ee7b7;">当前无负面特质</span>'}
+                    ${mvuDigest.gunSilencePurged
+                        ? '<span class="wns-mvu-tag-pill" style="color:#6ee7b7;border-color:rgba(52,211,153,0.45);">✅ 【枪声寂灭】诅咒已永久消除</span>'
+                        : `<button class="wns-btn gold" data-action="mvu-purge-gun-silence" title="写入 MVU 豁免特质并每轮注入至高法则覆写，永久免疫枪声寂灭热武器反噬与追踪印记" ${state.points >= MVU_GUN_SILENCE_PURGE_COST ? '' : 'disabled'}>
+                            🔥 消除【枪声寂灭】诅咒 (${MVU_GUN_SILENCE_PURGE_COST}点)
+                        </button>`}
                 </div>
             </div>
         </div>
@@ -755,6 +815,7 @@ function renderSkillsTab(state) {
                                 </div>
                             </div>
                             <div class="wns-muted">${escapeHtml(sk.desc)}</div>
+                            ${renderMvuSpecPreview(linkedMvu ? { cost: linkedMvu.cost, skillType: linkedMvu.type, tags: linkedMvu.tags, effects: linkedMvu.effects } : sk.mvuSpec)}
                             <div class="wns-card-header" style="margin-top:auto;">
                                 <span class="wns-muted">${isMax ? '已臻至圆满' : `升级需 ${cost} 通用经验`}</span>
                                 <div style="display:flex;gap:6px;">
@@ -859,6 +920,11 @@ function renderQuestsTab(state) {
 }
 
 function renderShopTab(state) {
+    const mvuRec = findLatestMvuRecord(getSTContext());
+    const syncRes = syncSupplyCatalogFromStateAndMvu(state, mvuRec?.bundle?.stat_data || null);
+    if (syncRes.changed) {
+        queueMicrotask(() => { persistState(); });
+    }
     const allItems = getAllShopItems(state);
     const items = allItems.filter((it) => activeShopCategory === '全部' || it.category === activeShopCategory);
     const unpinnedCount = state.customShopItems.filter((x) => !x.pinned).length;
@@ -899,6 +965,7 @@ function renderShopTab(state) {
                 ${SHOP_CATEGORIES.map((c) => `<button class="wns-btn ${activeShopCategory === c ? 'gold' : ''}" data-action="filter-shop" data-cat="${escapeHtml(c)}">${escapeHtml(c)}</button>`).join('')}
             </div>
         </div>
+        ${activeShopCategory === '弹药补给' ? `<div class="wns-muted" style="margin:-4px 0 10px 2px;color:#6ee7b7;">🔒 此处自动收录你已持有或采购过的武器、哨戒塔与载具所需弹药/能源，永久保留，不随商城刷新消失。</div>` : ''}
 
         <div class="wns-grid-3">
             ${items.map((item) => {
@@ -908,21 +975,24 @@ function renderShopTab(state) {
                 const tEff = getTitleEffect(state.equippedTitle);
                 const finalPrice = tEff.shopDiscount > 0 ? Math.max(1, Math.round(item.price * (1 - tEff.shopDiscount))) : item.price;
                 const canBuy = !soldOut && state.points >= finalPrice;
-                const isCustom = state.customShopItems.some((c) => c.id === item.id);
+                const isCustom = !item.permanentSupply && state.customShopItems.some((c) => c.id === item.id);
                 const bonusHtml = formatAttrBonuses(item.attrBonuses);
                 return `
                     <div class="wns-card" style="border-color:${meta.color}55;">
                         <div class="wns-card-header">
                             <span class="wns-card-title">${escapeHtml(item.name)}</span>
                             <div style="display:flex;align-items:center;gap:4px;">
+                                ${item.permanentSupply ? `<span class="wns-mvu-tag-pill" style="color:#6ee7b7;border-color:rgba(52,211,153,0.45);">🔒 常驻补给</span>` : ''}
                                 ${isCustom ? `<button class="wns-pin-btn ${item.pinned ? 'pinned' : ''}" data-action="toggle-pin-shop" data-id="${item.id}" title="锁定后下次检索不会被清理">${item.pinned ? '★已锁' : '☆锁定'}</button>` : ''}
                                 <span class="wns-rarity" style="color:${meta.color}">${escapeHtml(item.rarity)}</span>
                             </div>
                         </div>
-                        <div class="wns-muted" style="color:#7dd3fc;">[${escapeHtml(item.category)}]</div>
+                        <div class="wns-muted" style="color:#7dd3fc;">[${escapeHtml(item.category)}]${(item.packQty || 1) > 1 ? ` · <b style="color:var(--wns-gold);">单次采购 ×${item.packQty}</b>` : ''}</div>
                         <div class="wns-muted">${escapeHtml(item.desc)}</div>
+                        ${item.sourceItems && item.sourceItems.length > 0 ? `<div class="wns-muted" style="color:#93c5fd;">适配：${escapeHtml(item.sourceItems.join('、'))}</div>` : ''}
+                        ${renderMvuSpecPreview(item.mvuSpec)}
                         ${bonusHtml ? `<div class="wns-bonus-row">${bonusHtml}</div>` : ''}
-                        ${item.blueprintSpec ? `<div class="wns-muted" style="color:var(--wns-gold);">可制造：${escapeHtml(item.blueprintSpec.targetName)}（造价 ${item.blueprintSpec.craftCost} 点）</div>` : ''}
+                        ${item.blueprintSpec ? `<div class="wns-muted" style="color:var(--wns-gold);">可制造：${escapeHtml(item.blueprintSpec.targetName)}（造价 ${item.blueprintSpec.craftCost} 点）${item.blueprintSpec.targetDesc ? `<div style="color:#cbd5e1;margin-top:2px;">${escapeHtml(item.blueprintSpec.targetDesc)}</div>` : ''}</div>` : ''}
                         <div class="wns-card-header" style="margin-top:auto;">
                             <span class="wns-muted" style="color:var(--wns-gold);font-weight:700;">
                                 ${finalPrice < item.price ? `<s>${item.price}</s> ${finalPrice}` : finalPrice} 点 ${item.limit > 0 ? `(限购 ${bought}/${item.limit})` : ''}
@@ -978,6 +1048,7 @@ function renderGachaTab(state) {
                                 <div style="font-weight:700;font-size:13px;margin-bottom:4px;">${escapeHtml(r.name)}</div>
                                 <div class="wns-muted" style="font-size:11px;color:#7dd3fc;">[${escapeHtml(r.category || r.type)}]</div>
                                 <div class="wns-muted" style="font-size:11px;margin-top:4px;">${escapeHtml(r.desc || '')}</div>
+                                ${renderMvuSpecPreview(r.mvuSpec, { compact: true })}
                             </div>
                         `;
                     }).join('')}
@@ -988,10 +1059,11 @@ function renderGachaTab(state) {
 }
 
 function renderBagTab(state) {
-    const bagTabs = ['全部', '已激活挂载', '义体改造', '武器防具', '装备配件', '载具机甲', '制造图纸', '材料奇物', '基础补给'];
+    const bagTabs = ['全部', '已激活挂载', '弹药补给', '异能血统', '技能书', '义体改造', '武器防具', '装备配件', '载具机甲', '制造图纸', '材料奇物', '基础补给'];
     const filtered = state.inventory.filter((it) => {
         if (bagFilter === '全部') return true;
         if (bagFilter === '已激活挂载') return it.equipped;
+        if (bagFilter === '技能书') return it.category === '主动技能' || it.category === '被动技能';
         return it.category === bagFilter;
     });
     const matCount = state.inventory
@@ -1024,11 +1096,18 @@ function renderBagTab(state) {
                             </div>
                             <div class="wns-muted">[${escapeHtml(it.category || it.type)}] ${it.equipped ? '· <b style="color:var(--wns-emerald)">已激活/穿戴</b>' : ''}${it.mvuSpec ? ' · <span style="color:var(--wns-sky)">📜 已按主卡规范预生成</span>' : ''}</div>
                             <div class="wns-muted">${escapeHtml(it.desc)}</div>
+                            ${renderMvuSpecPreview(it.mvuSpec)}
                             ${bonusHtml ? `<div class="wns-bonus-row">${bonusHtml}</div>` : ''}
                             <div style="margin-top:auto;display:flex;gap:6px;flex-wrap:wrap;">
                                 ${hasMvu && !isBpOrSk ? `
-                                    ${isEquip ? `<button class="wns-btn emerald" data-action="mvu-transfer-equip" data-id="${it.id}" ${mvuTransferBusy ? 'disabled' : ''} title="直接转移并穿戴/挂载至终端装备栏（旧装备自动退回终端背包）">🛡️ 移入终端装备栏</button>` : ''}
-                                    <button class="wns-btn" data-action="mvu-transfer-bag" data-id="${it.id}" ${mvuTransferBusy ? 'disabled' : ''} title="直接转移进末世生存终端 /物品 背包并从系统背包移出">📦 移入终端背包</button>
+                                    ${it.category === '载具机甲'
+                                        ? `<button class="wns-btn emerald" data-action="mvu-transfer-equip" data-id="${it.id}" ${mvuTransferBusy ? 'disabled' : ''} title="直接部署至末世生存终端 /载具 栏（停放在当前位置）">🚗 部署至终端载具栏</button>`
+                                        : it.category === '义体改造'
+                                            ? `<button class="wns-btn emerald" data-action="mvu-transfer-equip" data-id="${it.id}" ${mvuTransferBusy ? 'disabled' : ''} title="直接植入终端 /特质 栏并注册超频招式">🦾 植入终端特质栏</button>
+                                               <button class="wns-btn" data-action="mvu-transfer-bag" data-id="${it.id}" ${mvuTransferBusy ? 'disabled' : ''} title="作为未植入组件暂存入终端 /物品 背包">📦 组件暂存背包</button>`
+                                            : `${isEquip ? `<button class="wns-btn emerald" data-action="mvu-transfer-equip" data-id="${it.id}" ${mvuTransferBusy ? 'disabled' : ''} title="直接转移并穿戴/挂载至终端装备栏（旧装备自动退回终端背包）">🛡️ 移入终端装备栏</button>` : ''}
+                                               <button class="wns-btn" data-action="mvu-transfer-bag" data-id="${it.id}" ${mvuTransferBusy ? 'disabled' : ''} title="直接转移进末世生存终端 /物品 背包并从系统背包移出">📦 移入终端背包</button>`
+                                    }
                                 ` : ''}
                                 ${(!hasMvu || !isEquip || isBpOrSk) ? `<button class="wns-btn ${it.equipped ? 'rose' : (isBpOrSk ? 'emerald' : 'gold')}" data-action="use-item" data-id="${it.id}">${escapeHtml(btnLabel)}</button>` : ''}
                             </div>
@@ -1039,12 +1118,22 @@ function renderBagTab(state) {
         `}
 
         <div class="wns-blueprint-box">
-            <div class="wns-card-header" style="margin-bottom:8px;">
-                <span class="wns-card-title" style="color:var(--wns-gold);">🛠️ 图纸制造台（已掌握配方：${(state.blueprints || []).length}）</span>
-                <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;">
-                    <input type="checkbox" id="wns-craft-use-mat" ${craftUseMaterial ? 'checked' : ''} ${matCount > 0 ? '' : 'disabled'} />
-                    <span class="wns-muted">消耗 1 份「材料奇物」享 7 折（背包现有：${matCount}）</span>
-                </label>
+            <div class="wns-card-header" style="margin-bottom:8px;flex-wrap:wrap;gap:8px;">
+                <div>
+                    <span class="wns-card-title" style="color:var(--wns-gold);">🛠️ 图纸制造台（已掌握配方：${(state.blueprints || []).length}）</span>
+                    ${(() => {
+                        const ctx = getSTContext();
+                        const ch = ctx?.characters?.[ctx?.characterId];
+                        return ch ? `<div class="wns-muted" style="font-size:11px;margin-top:2px;">专属档案世界书：<b>${escapeHtml(buildCharacterBlueprintWbName(ch.name || ch.avatar))}</b></div>` : '';
+                    })()}
+                </div>
+                <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                    ${(state.blueprints || []).length > 0 ? `<button class="wns-btn" data-action="sync-all-blueprints-wb" title="将所有已学图纸写入当前角色专属图纸档案世界书">📚 同步全部图纸至角色世界书</button>` : ''}
+                    <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;">
+                        <input type="checkbox" id="wns-craft-use-mat" ${craftUseMaterial ? 'checked' : ''} ${matCount > 0 ? '' : 'disabled'} />
+                        <span class="wns-muted">消耗 1 份「材料奇物」享 7 折（背包现有：${matCount}）</span>
+                    </label>
+                </div>
             </div>
             ${(state.blueprints || []).length === 0
                 ? `<div class="wns-muted">暂无已掌握的制造图纸。购买或抽到「制造图纸」后在上方背包点击“研读掌握图纸”即可在此打造成品！</div>`
@@ -1232,7 +1321,7 @@ function renderSubApiTab(state) {
                 </div>
                 <div class="wns-form-row">
                     <span class="wns-form-label">规则条目匹配关键词（逗号分隔，按权重提取）</span>
-                    <input class="wns-input" data-subapi-field="wbRuleKeywords" value="${escapeHtml(cfg.wbRuleKeywords || '')}" placeholder="词条规范,生成规则,战斗协议,物品九分类,武器防具,战术招式" />
+                    <input class="wns-input" data-subapi-field="wbRuleKeywords" value="${escapeHtml(cfg.wbRuleKeywords || '')}" placeholder="数值总表,词条规范,生成规则,战斗协议,物品九分类,武器防具,战术招式" />
                 </div>
                 ${wbRuleStatus ? `
                     <div class="wns-status-banner ${wbRuleStatus.ok ? 'ok' : 'err'}">
@@ -1420,6 +1509,40 @@ async function handleModalClick(e) {
                 needSave = true;
             } else {
                 showToast(res.reason, '【通用点不足】');
+            }
+            break;
+        }
+        case 'mvu-purge-neg-trait': {
+            const ctx = getSTContext();
+            const rec = findLatestMvuRecord(ctx);
+            if (!rec?.bundle?.stat_data) {
+                showToast('未检测到《缄默之秋3.5》MVU 数据。', '【MVU 提示】');
+                return;
+            }
+            const res = purgeMvuNegativeTrait(rec.bundle.stat_data, state, target.dataset.trait);
+            if (res.ok) {
+                await commitMvuRecord(rec, ctx);
+                showToast(res.message, '【负面特质已净化】');
+                needSave = true;
+            } else {
+                showToast(res.reason, '【净化失败】');
+            }
+            break;
+        }
+        case 'mvu-purge-gun-silence': {
+            const ctx = getSTContext();
+            const rec = findLatestMvuRecord(ctx);
+            if (!rec?.bundle?.stat_data) {
+                showToast('未检测到《缄默之秋3.5》MVU 数据。', '【MVU 提示】');
+                return;
+            }
+            const res = purgeGunSilenceCurse(rec.bundle.stat_data, state);
+            if (res.ok) {
+                await commitMvuRecord(rec, ctx);
+                showToast(res.message, '【枪声寂灭诅咒已消除】');
+                needSave = true;
+            } else {
+                showToast(res.reason, '【消除失败】');
             }
             break;
         }
@@ -1658,7 +1781,7 @@ async function handleModalClick(e) {
                 getMvuDigestSafe(),
                 wbRulesText,
             );
-            const res = await callSubApi(cfg, messages, { stContext: getSTContext(), stRequestHeaders: stRequestHeadersFn });
+            const res = await callSubApi(cfg, messages, { stContext: getSTContext(), stRequestHeaders: stRequestHeadersFn, minMaxTokens: 4096 });
             subApiBusy = false;
             if (!res.ok) {
                 showToast(`技能推演失败（已保护经验未扣除）：${res.error}`, '【副API错误】');
@@ -1803,6 +1926,15 @@ async function handleModalClick(e) {
                     }
                 } else if (targetItem.category === '制造图纸' || targetItem.effect?.kind === 'learnBlueprint') {
                     await tryAutoSyncItemToMvu(targetItem, { qty: 1 });
+                    const learnedBp = (state.blueprints || []).find((b) => b.name === targetItem.name || b.targetName === targetItem.blueprintSpec?.targetName);
+                    if (learnedBp) {
+                        const ctx = getSTContext();
+                        const rec = findLatestMvuRecord(ctx);
+                        const wbRes = await syncBlueprintToCharacterWorldbook(ctx, learnedBp, { mvuStatData: rec?.bundle?.stat_data || null, stRequestHeaders: stRequestHeadersFn });
+                        if (wbRes?.ok) {
+                            showToast(`已写入角色专属图纸世界书【${wbRes.worldName}】→ ${wbRes.entryComment}`, '【图纸归档】');
+                        }
+                    }
                 } else {
                     const skName = targetItem.effect?.skillName || targetItem.name;
                     const learnedSk = state.skills.find((s) => s.name === skName.replace(/^【.*?】/, '').trim());
@@ -1820,9 +1952,24 @@ async function handleModalClick(e) {
                 category: '制造图纸',
                 rarity: bp.rarity,
                 desc: bp.desc,
+                targetDesc: bp.targetDesc || '',
+                mvuSpec: bp.mvuSpec || null,
                 blueprintSpec: bp,
             }, { force: true, qty: 1 });
             showToast(res?.ok ? res.message : (res?.reason || '未检测到 MVU 数据'), '【图纸双向同步】');
+            const ctx = getSTContext();
+            const rec = findLatestMvuRecord(ctx);
+            await syncBlueprintToCharacterWorldbook(ctx, bp, { mvuStatData: rec?.bundle?.stat_data || null, stRequestHeaders: stRequestHeadersFn });
+            break;
+        }
+        case 'sync-all-blueprints-wb': {
+            const ctx = getSTContext();
+            const rec = findLatestMvuRecord(ctx);
+            const wbRes = await syncAllBlueprintsToCharacterWorldbook(ctx, state.blueprints || [], { mvuStatData: rec?.bundle?.stat_data || null, stRequestHeaders: stRequestHeadersFn });
+            showToast(
+                wbRes?.ok ? `已将 ${wbRes.count} 份图纸全部写入并绑定至【${wbRes.worldName}】！` : (wbRes?.reason || '同步失败'),
+                wbRes?.ok ? '【图纸档案世界书】' : '【提示】',
+            );
             break;
         }
         case 'craft-blueprint': {
@@ -1830,9 +1977,6 @@ async function handleModalClick(e) {
             if (matCheck) craftUseMaterial = matCheck.checked;
             const res = craftFromBlueprint(state, target.dataset.id, { useMaterial: craftUseMaterial });
             showToast(res.ok ? res.message : res.reason, res.ok ? '【制造成功！】' : '【制造失败】');
-            if (res.ok && res.item) {
-                await tryAutoSyncItemToMvu(res.item, { qty: 1 });
-            }
             needSave = res.ok;
             break;
         }
@@ -1953,16 +2097,27 @@ async function handleModalClick(e) {
             const cfg = getSubApiConfig();
             subApiBusy = true;
             renderModal();
-            const messages = buildQuestGenMessages(state, getRecentChatMessages(cfg.contextTurns || 4), questGenHint, cfg.extraPrompt, getMvuDigestSafe());
-            const res = await callSubApi(cfg, messages, { stContext: getSTContext(), stRequestHeaders: stRequestHeadersFn });
+            const wbRulesTextQ = await getBoundWbRulesText(cfg);
+            const messages = buildQuestGenMessages(state, getRecentChatMessages(cfg.contextTurns || 4), questGenHint, cfg.extraPrompt, getMvuDigestSafe(), wbRulesTextQ);
+            const res = await callSubApi(cfg, messages, { stContext: getSTContext(), stRequestHeaders: stRequestHeadersFn, minMaxTokens: 4096 });
             subApiBusy = false;
             if (!res.ok) {
                 showToast(`副API生成任务失败：${res.error}`, '【副API错误】');
                 break;
             }
             const liveState = getState();
-            const applyRes = applySystemTags(liveState, res.text, `subquest_${uid()}`);
-            if (applyRes.applied) {
+            const parsedQuests = parseQuestGenJson(res.text);
+            let applied = false;
+            if (parsedQuests.length > 0) {
+                let addedCount = 0;
+                for (const q of parsedQuests) {
+                    if (addStructuredQuest(liveState, q).ok) addedCount++;
+                }
+                applied = addedCount > 0;
+            } else {
+                applied = applySystemTags(liveState, res.text, `subquest_${uid()}`).applied;
+            }
+            if (applied) {
                 const ctx = getSTContext();
                 const rec = findLatestMvuRecord(ctx);
                 if (rec?.bundle?.stat_data) {
@@ -1987,16 +2142,27 @@ async function handleModalClick(e) {
             }
             subApiBusy = true;
             renderModal();
-            const messages = buildAchievementGenMessages(state, getRecentChatMessages(cfg.contextTurns || 4), achGenHint, cfg.extraPrompt, getMvuDigestSafe());
-            const res = await callSubApi(cfg, messages, { stContext: getSTContext(), stRequestHeaders: stRequestHeadersFn });
+            const wbRulesTextA = await getBoundWbRulesText(cfg);
+            const messages = buildAchievementGenMessages(state, getRecentChatMessages(cfg.contextTurns || 4), achGenHint, cfg.extraPrompt, getMvuDigestSafe(), wbRulesTextA);
+            const res = await callSubApi(cfg, messages, { stContext: getSTContext(), stRequestHeaders: stRequestHeadersFn, minMaxTokens: 4096 });
             subApiBusy = false;
             if (!res.ok) {
                 showToast(`副API生成成就失败：${res.error}`, '【副API错误】');
                 break;
             }
             const liveState = getState();
-            const applyRes = applySystemTags(liveState, res.text, `subach_${uid()}`);
-            if (applyRes.applied) {
+            const parsedAchs = parseAchievementGenJson(res.text);
+            let applied = false;
+            if (parsedAchs.length > 0) {
+                let addedCount = 0;
+                for (const a of parsedAchs) {
+                    if (addStructuredAchievement(liveState, a).ok) addedCount++;
+                }
+                applied = addedCount > 0;
+            } else {
+                applied = applySystemTags(liveState, res.text, `subach_${uid()}`).applied;
+            }
+            if (applied) {
                 const ctx = getSTContext();
                 const rec = findLatestMvuRecord(ctx);
                 if (rec?.bundle?.stat_data) {
@@ -2570,6 +2736,14 @@ async function initExtension() {
     mountExtensionSettings();
     registerSlashCommand();
     syncExtensionPrompt();
+    ensureCharacterBlueprintWorldbook(getSTContext(), { stRequestHeaders: stRequestHeadersFn }).then((r) => {
+        if (r?.ok && r.created) {
+            showToast(`已为当前角色新建并绑定专属图纸档案世界书【${r.worldName}】`, '【图纸世界书】');
+        }
+        const curCtx = getSTContext();
+        const rec = findLatestMvuRecord(curCtx);
+        hydrateBlueprintCodexCache(curCtx, getState().blueprints || [], { mvuStatData: rec?.bundle?.stat_data || null, stRequestHeaders: stRequestHeadersFn });
+    });
 
     const ctx = getSTContext();
     if (!ctx?.eventSource || !ctx?.eventTypes) return;
@@ -2580,6 +2754,14 @@ async function initExtension() {
         syncExtensionPrompt();
         updateFabBadge();
         renderModal();
+        ensureCharacterBlueprintWorldbook(getSTContext(), { stRequestHeaders: stRequestHeadersFn }).then((r) => {
+            if (r?.ok && r.created) {
+                showToast(`已为当前角色新建并绑定专属图纸档案世界书【${r.worldName}】`, '【图纸世界书】');
+            }
+            const curCtx = getSTContext();
+            const rec = findLatestMvuRecord(curCtx);
+            hydrateBlueprintCodexCache(curCtx, getState().blueprints || [], { mvuStatData: rec?.bundle?.stat_data || null, stRequestHeaders: stRequestHeadersFn });
+        });
     });
 
     eventSource.on(eventTypes.GENERATION_STARTED, () => {
@@ -2610,7 +2792,7 @@ async function initExtension() {
                 state.processedSignatures.push(qSig);
                 const hint = triggers.questHints[0] || '';
                 const messages = buildQuestGenMessages(state, getRecentChatMessages(subCfg.contextTurns || 4), hint, subCfg.extraPrompt, getMvuDigestSafe());
-                const qRes = await callSubApi(subCfg, messages, { stContext: currentCtx, stRequestHeaders: stRequestHeadersFn });
+                const qRes = await callSubApi(subCfg, messages, { stContext: currentCtx, stRequestHeaders: stRequestHeadersFn, minMaxTokens: 4096 });
                 if (qRes.ok) {
                     const applyRes = applySystemTags(state, qRes.text, `plot_q_${messageIndex}_${uid()}`);
                     if (applyRes.applied) {
@@ -2627,7 +2809,7 @@ async function initExtension() {
                 state.processedSignatures.push(aSig);
                 const hint = triggers.achHints[0] || '';
                 const messages = buildAchievementGenMessages(state, getRecentChatMessages(subCfg.contextTurns || 4), hint, subCfg.extraPrompt, getMvuDigestSafe());
-                const aRes = await callSubApi(subCfg, messages, { stContext: currentCtx, stRequestHeaders: stRequestHeadersFn });
+                const aRes = await callSubApi(subCfg, messages, { stContext: currentCtx, stRequestHeaders: stRequestHeadersFn, minMaxTokens: 4096 });
                 if (aRes.ok) {
                     const applyRes = applySystemTags(state, aRes.text, `plot_a_${messageIndex}_${uid()}`);
                     if (applyRes.applied) {
