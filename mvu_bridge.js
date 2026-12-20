@@ -1829,6 +1829,32 @@ export function buildThrowableMvuItem(item, { qty = 1, quality = '普通', origi
     };
 }
 
+function resolveConsumableFallbackDesc(name, rawDesc, rarity, mvuCategory) {
+    const desc = String(rawDesc || '').trim();
+    const isPlaceholder = !desc || /^(?:任务或成就奖励物品|系统收录的特殊物品|系统奖励的特殊物品|系统预生成物品)[。.!！]*$/.test(desc);
+    if (!isPlaceholder) return desc;
+
+    const nm = String(name || '');
+    const sc = RARITY_POWER_SCALE[rarity] || 1;
+    const round5 = (n) => Math.max(5, Math.round(n / 5) * 5);
+    if (/精神|理智|镇静|安定|稳神|神经稳定|SAN/i.test(nm)) {
+        return `注射后立即恢复 ${round5(35 * sc)} 点精神值(SAN)，平复焦虑与幻觉并解除[动摇]/轻度恐慌状态。`;
+    }
+    if (/疫苗|抗病毒|血清|净化|解毒|抑制剂/.test(nm)) {
+        return `注射后立即降低 ${Math.min(80, round5(30 * sc))} 点 COVID-30 感染值并清除轻度毒素/污染状态。`;
+    }
+    if (/营养|能量|兴奋|肾上腺|提神|体力|爆发/.test(nm)) {
+        return `注射或服用后立即恢复 ${round5(35 * sc)} 点体力、${round5(25 * sc)} 点饱食度，并在 2 回合内缓解疲劳惩罚。`;
+    }
+    if (/绷带|止血|急救|医疗|凝胶|愈合|治疗|药|针|剂/.test(nm) || mvuCategory === '医疗药品') {
+        return `使用后立即恢复 ${round5(45 * sc)} 点生命值(HP)并立即止住 1~2 级流血创伤。`;
+    }
+    if (mvuCategory === '食物与水') {
+        return `食用后恢复 ${round5(35 * sc)} 点饱食度与 ${round5(25 * sc)} 点饱水度，补充基础体能。`;
+    }
+    return `【${nm}】标准战地功能补给，可在紧要关头快速启用。`;
+}
+
 export function materializeItemToMvu(statData, item, { qty = 1, forceBag = false, swapOccupiedEquip = false } = {}) {
     if (!isJmzqStatData(statData) || !item?.name) return { ok: false, reason: '无效的 MVU 状态或物品' };
     statData['物品'] = statData['物品'] || {};
@@ -2540,6 +2566,8 @@ function inferArcBlueprintMaterials(targetName, targetCategory, desc, scale = 1)
         return { ok: true, targetPath: `/物品/${item.name}`, message: `【${item.name}】×${qty} 已合并存入 MVU 背包（现有 ${existingItem.count} 件）！` };
     }
 
+    const resolvedDesc = resolveConsumableFallbackDesc(item.name, item.desc, item.rarity, mvuCategory);
+
     statData['物品'][item.name] = {
         emoji: isMed ? '💉' : isFood ? '🥫' : cat === '材料奇物' ? '⚙️' : '📦',
         count: qty,
@@ -2560,13 +2588,13 @@ function inferArcBlueprintMaterials(targetName, targetCategory, desc, scale = 1)
                     ? ['消耗品', '自身', '有效距离: 贴身(0)']
                     : ['功能道具', '自身', '有效距离: 贴身(0)'],
         effects: cat === '材料奇物'
-            ? { '材料说明': item.desc }
+            ? { '材料说明': resolvedDesc }
             : mvuCategory === '医疗药品'
-                ? { '战地使用': `[消耗: 动作: 1件] [单体(友方)] [有效距离: 近距(1)] ${item.desc}` }
+                ? { '战地使用': `[消耗: 动作: 1件] [单体(友方)] [有效距离: 近距(1)] ${resolvedDesc}` }
                 : mvuCategory === '食物与水'
-                    ? { '快速食用': `[消耗: 动作: 1份] [自身] [有效距离: 贴身(0)] ${item.desc}` }
-                    : { '快速使用': `[消耗: 动作: 1件] [自身] [有效距离: 贴身(0)] ${item.desc}` },
-        detail: `【系统具现·${quality}】${item.desc}`,
+                    ? { '快速食用': `[消耗: 动作: 1份] [自身] [有效距离: 贴身(0)] ${resolvedDesc}` }
+                    : { '快速使用': `[消耗: 动作: 1件] [自身] [有效距离: 贴身(0)] ${resolvedDesc}` },
+        detail: `【系统具现·${quality}】${resolvedDesc}`,
     };
     return { ok: true, targetPath: `/物品/${item.name}`, message: `【${item.name}】已存入 MVU 背包（/物品）！` };
 }
