@@ -177,7 +177,7 @@ export function cardFirearmProfile(name, desc, rarity, origin) {
     const text = `${name} ${desc || ''}`;
     const civ = originTier(origin) === '民用';
     let profile;
-    if (/火箭筒|榴弹发射器|榴弹枪|火炮/.test(text)) profile = { atk: pickRange(95, 160, rarity), pen: pickRange(60, 80, rarity), dist: '中远程(30)', extra: ['理化毁灭'] };
+    if (/火箭筒|榴弹发射器|榴弹枪|迫击炮|火炮|喷火器|火焰喷射/.test(text)) profile = { atk: pickRange(95, 160, rarity), pen: pickRange(60, 80, rarity), dist: '中远程(30)', extra: ['理化毁灭', '范围: 近距(2)+圆(敌方)'] };
     else if (/反器材|\.50|BMG|重狙/.test(text)) profile = { atk: pickRange(95, 160, rarity), pen: pickRange(60, 80, rarity), dist: '超远距(65)', extra: ['理化毁灭'] };
     else if (/手枪|左轮/.test(name)) profile = { atk: civ ? pickRange(24, 32, rarity) : pickRange(34, 44, rarity), pen: 0, dist: '近距(8)', extra: [] };
     else if (/冲锋枪|微冲|SMG/i.test(name)) profile = { atk: pickRange(32, 42, rarity), pen: 0, dist: '近中程(12)', extra: [] };
@@ -2193,6 +2193,10 @@ function inferArcBlueprintMaterials(targetName, targetCategory, desc, scale = 1)
             : (cat === '武器防具' ? '武器弹药' : '其他杂物');
         const validSlot = MVU_VALID_SLOTS.includes(spec.slot) ? spec.slot : '';
         const { tags: cleanTags, effects: cleanEffects } = sanitizeMvuTagsAndEffects(spec.tags, spec.effects);
+        const hasAoeTag = cleanTags.some((t) => /^(?:范围|群体)\s*[:：]?/.test(String(t || '')));
+        if (validCat === '武器弹药' && !hasAoeTag && (/伤害类型\s*[:：].*爆炸/.test(cleanTags.join(' ')) || /榴弹发射器|榴弹枪|火箭筒|迫击炮|火炮|喷火器|火焰喷射/.test(item.name))) {
+            cleanTags.push('范围: 近距(2)+圆(敌方)');
+        }
         const obj = {
             emoji: spec.emoji || (validCat === '武器弹药' ? '⚔️' : validCat === '护甲衣物' ? '🛡️' : validCat === '医疗药品' ? '💊' : '📦'),
             count: qty,
@@ -2291,7 +2295,7 @@ function inferArcBlueprintMaterials(targetName, targetCategory, desc, scale = 1)
                     ...(slot === '主手' ? ['长枪'] : []),
                     `攻击: ${atk}`,
                     '关联属性: P',
-                    '伤害类型: 弹道物理',
+                    /火箭筒|榴弹发射器|榴弹枪|迫击炮|火炮/.test(item.name + item.desc) ? '伤害类型: 爆炸物理' : '伤害类型: 弹道物理',
                     ...(prof.pen > 0 ? [`穿透: ${prof.pen}%`] : []),
                     `有效距离: ${prof.dist}`,
                     `口径: ${caliber}`,
