@@ -20,6 +20,8 @@ import {
     buyShopItem,
     syncSupplyCatalogFromStateAndMvu,
     useInventoryItem,
+    getRecycleValue,
+    recycleInventoryItem,
     getEffectiveAttributes,
     getEquipActionLabels,
     craftFromBlueprint,
@@ -1235,6 +1237,8 @@ function renderBagTab(state) {
                     const isBuildingBeacon = it.category === '建筑设施' || it.effect?.kind === 'deployBuilding';
                     const isBpOrSk = it.category === '制造图纸' || ['主动技能', '被动技能', '异能血统'].includes(it.category) || it.effect?.kind === 'learnBlueprint' || it.effect?.kind === 'learnSkill';
                     const btnLabel = isBuildingBeacon ? '🏗️ 展开建筑' : (isEquip ? (it.equipped ? labels.off : labels.on) : labels.on);
+                    const recycleUnit = getRecycleValue(it);
+                    const curCount = Math.max(1, Math.floor(Number(it.count) || 1));
                     const bonusHtml = formatAttrBonuses(it.attrBonuses);
                     return `
                         <div class="wns-card" style="border-color:${meta.color}55;">
@@ -1259,6 +1263,8 @@ function renderBagTab(state) {
                                     }
                                 ` : ''}
                                 ${(!hasMvu || !isEquip || isBpOrSk) ? `<button class="wns-btn ${it.equipped ? 'rose' : (isBpOrSk ? 'emerald' : 'gold')}" data-action="use-item" data-id="${it.id}">${escapeHtml(btnLabel)}</button>` : ''}
+                                <button class="wns-btn rose" data-action="recycle-item" data-id="${it.id}" data-qty="1" ${it.equipped ? 'disabled title="请先卸下后再回收"' : `title="回收 1 件并返还 ${recycleUnit} 通用点"`}>♻️ 回收 (+${recycleUnit}点)</button>
+                                ${curCount > 1 && !it.equipped ? `<button class="wns-btn rose" data-action="recycle-item" data-id="${it.id}" data-qty="${curCount}" title="回收全部 ${curCount} 件并返还 ${recycleUnit * curCount} 通用点">♻️ 全部回收 (+${recycleUnit * curCount}点)</button>` : ''}
                             </div>
                         </div>
                     `;
@@ -2063,6 +2069,22 @@ async function handleModalClick(e) {
         case 'filter-bag':
             bagFilter = target.dataset.filter || '全部';
             break;
+        case 'recycle-item': {
+            const targetItem = state.inventory.find((i) => i.id === target.dataset.id);
+            if (!targetItem) {
+                showToast('背包中不存在该物品', '【系统回收】');
+                break;
+            }
+            const qty = Math.max(1, Math.min(Number(targetItem.count) || 1, Math.floor(Number(target.dataset.qty) || 1)));
+            const gain = getRecycleValue(targetItem) * qty;
+            if (!window.confirm(`确定要回收【${targetItem.name}】×${qty} 吗？\n回收后将从系统背包移除并返还 ${gain} 通用点。`)) {
+                break;
+            }
+            const res = recycleInventoryItem(state, targetItem.id, qty);
+            showToast(res.ok ? res.message : res.reason, '【系统回收】');
+            needSave = res.ok;
+            break;
+        }
         case 'use-item': {
             const targetItem = state.inventory.find((i) => i.id === target.dataset.id);
             if (targetItem && (targetItem.category === '建筑设施' || targetItem.effect?.kind === 'deployBuilding')) {

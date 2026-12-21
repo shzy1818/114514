@@ -1006,6 +1006,7 @@ export function addInventoryItem(state, itemSpec, count = 1) {
         ...(finalSpec.targetCategory ? { targetCategory: String(finalSpec.targetCategory).trim() } : {}),
         ...(finalSpec.targetDesc ? { targetDesc: String(finalSpec.targetDesc).trim() } : {}),
         ...(finalSpec.craftCost ? { craftCost: Number(finalSpec.craftCost) || 0 } : {}),
+        ...(finalSpec.price ? { price: Number(finalSpec.price) || 0 } : {}),
         effect: finalSpec.effect ? deepClone(finalSpec.effect) : { kind: 'narrative', summary: `使用了【${cleanName}】` },
     };
     state.inventory.push(newItem);
@@ -1097,6 +1098,45 @@ export function useInventoryItem(state, itemId, { location = '' } = {}) {
         addLog(state, 'item', msg);
     }
     return { ok: true, message: msg };
+}
+
+export function getRecycleValue(item) {
+    if (!item || typeof item !== 'object') return 10;
+    const price = Number(item.price) || 0;
+    if (price > 0) return Math.max(10, Math.round(price * 0.4));
+    const base = PRICE_FLOOR_BY_RARITY[normalizeRarity(item.rarity || '普通')] || 30;
+    const cat = String(item.category || '');
+    if (['基础补给', '弹药补给', '装备配件', '材料奇物'].includes(cat)) {
+        return Math.max(10, Math.round(base * 0.3));
+    }
+    if (cat === '制造图纸') {
+        return Math.max(10, Math.round(base * 0.35));
+    }
+    return Math.max(10, Math.round(base * 0.4));
+}
+
+export function recycleInventoryItem(state, itemId, qty = 1) {
+    const idx = state.inventory.findIndex((it) => it.id === itemId);
+    if (idx === -1) return { ok: false, reason: '背包中不存在该物品' };
+    const item = state.inventory[idx];
+    if (item.equipped) {
+        return { ok: false, reason: '该物品当前已装备/激活，请先卸下后再回收' };
+    }
+    const curCount = Math.max(1, Math.floor(Number(item.count) || 1));
+    const sellQty = Math.max(1, Math.min(curCount, Math.floor(Number(qty) || 1)));
+    const unitVal = getRecycleValue(item);
+    const totalGain = unitVal * sellQty;
+
+    state.points += totalGain;
+    item.count = curCount - sellQty;
+    if (item.count <= 0) {
+        state.inventory.splice(idx, 1);
+    }
+
+    const qtyNote = sellQty > 1 ? `×${sellQty}` : '';
+    const msg = `已回收【${item.name}】${qtyNote}，返还 ${totalGain} 通用点！`;
+    addLog(state, 'shop', msg);
+    return { ok: true, itemName: item.name, qty: sellQty, pointsGained: totalGain, message: msg };
 }
 
 export function craftFromBlueprint(state, blueprintId, { useMaterial = false } = {}) {
