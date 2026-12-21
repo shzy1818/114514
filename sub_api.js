@@ -1221,11 +1221,11 @@ export function buildSkillComprehendMessages(state, recentMessages, { hint = '',
 
     const sysPrompt = [
         '你是「万界至高系统」的功法与异能推演中枢。',
-        '请结合宿主当前角色卡状态、已有技能与特质、手持武装以及最近剧情，为宿主推演领悟 1 项全新、实用且不与已有技能重复的技能或异能。',
+        '请结合宿主当前角色卡状态、已有技能与特质、手持武装以及最近剧情，为宿主推演 3~4 项不同战术风格或侧重点的全新候选技能/异能（供宿主择一领悟，不可与已有技能重复）。',
         `类别要求：${catMap[category] || catMap.auto}。`,
         worldbookRules
-            ? '【输出格式铁律】：严格仅输出一个纯 JSON 对象（不要多余解释文字），严禁写纯文学空话！`desc` 与 `mvuSpec.effects` 必须写明具体可执行的量化数值（如命中/闪避/意志 `+X`、DC `-X`、SAN/HP 减免 `X%` 等）。主动技能格式：{"name":"技能名","category":"主动/异能","rarity":"精良/稀有/史诗","desc":"含量化数值的实战机制","mvuSpec":{"cost":"动作: 8体力 或 攻击: 8体力","tags":["关联属性: S|P|A|I|C|L","单体(敌方)/单体(友方)/自身","有效距离: 层次(整数)","核心功能: 伤害|控制|治疗|增益|减益","威力: 28"],"effects":{"技能名":"[消耗: 动作或攻击: X体力] [目标] [有效距离: 层次(整数)] 具体量化效果"}}}；被动技能格式：{"name":"技能名","category":"被动","rarity":"精良/稀有/史诗","desc":"含具体数值加成的常驻机制","mvuSpec":{"skillType":"被动","cost":"","tags":["关联属性: S|P|E|C|I|A|L","常驻被动"],"effects":{"机制名":"常驻被动：具体检定加值/减伤/DC修正数值"}}}'
-            : '【输出格式铁律】：严格仅输出单条 [SYS:SKILL_GAIN|名称=...|类别=主动/被动/异能|品质=精良/稀有/史诗|描述=45字以内且必须含具体量化数值(如命中+2/SAN减伤25%/威力28)] 标签，禁止输出多余解释文字。',
+            ? '【输出格式铁律】：严格仅输出一个纯 JSON 数组（包含 3~4 个候选技能对象，不要多余解释文字），严禁写纯文学空话！`desc` 与 `mvuSpec.effects` 必须写明具体可执行的量化数值（如命中/闪避/意志 `+X`、DC `-X`、SAN/HP 减免 `X%` 等）。主动技能元素格式：{"name":"技能名","category":"主动/异能","rarity":"精良/稀有/史诗","desc":"含量化数值的实战机制","mvuSpec":{"cost":"动作: 8体力 或 攻击: 8体力","tags":["关联属性: S|P|A|I|C|L","单体(敌方)/单体(友方)/自身","有效距离: 层次(整数)","核心功能: 伤害|控制|治疗|增益|减益","威力: 28"],"effects":{"技能名":"[消耗: 动作或攻击: X体力] [目标] [有效距离: 层次(整数)] 具体量化效果"}}}；被动技能元素格式：{"name":"技能名","category":"被动","rarity":"精良/稀有/史诗","desc":"含具体数值加成的常驻机制","mvuSpec":{"skillType":"被动","cost":"","tags":["关联属性: S|P|E|C|I|A|L","常驻被动"],"effects":{"机制名":"常驻被动：具体检定加值/减伤/DC修正数值"}}}'
+            : '【输出格式铁律】：严格仅输出一个纯 JSON 数组（包含 3~4 个候选技能对象，不要多余解释文字）：[{"name":"技能名","category":"主动/被动/异能","rarity":"精良/稀有/史诗","desc":"45字以内且必须含具体量化数值(如命中+2/SAN减伤25%/威力28)"}]。',
         wbSection,
         extraPrompt ? `【用户补充世界观要求】：${extraPrompt}` : '',
     ].filter(Boolean).join('\n');
@@ -1322,6 +1322,22 @@ export function parseSubApiSkillPayload(text) {
         };
     }
     return null;
+}
+
+export function parseSubApiSkillCandidatesPayload(text) {
+    const arr = parseSubApiItemsPayload(text);
+    const normalizeCand = (obj, idx) => ({
+        id: `skcand_${Date.now().toString(36)}_${idx}`,
+        name: String(obj.name).trim(),
+        category: String(obj.category || '主动').trim(),
+        rarity: String(obj.rarity || '稀有').trim(),
+        desc: String(obj.desc || '').trim(),
+        mvuSpec: obj.mvuSpec && typeof obj.mvuSpec === 'object' ? obj.mvuSpec : null,
+    });
+    const list = arr.filter((o) => o && typeof o === 'object' && String(o.name || '').trim()).map(normalizeCand);
+    if (list.length > 0) return list;
+    const single = parseSubApiSkillPayload(text);
+    return single && single.name ? [normalizeCand(single, 0)] : [];
 }
 
 export function hasSystemTags(text) {

@@ -59,6 +59,7 @@ import {
     buildSystemAskMessages,
     parseSubApiItemsPayload,
     parseSubApiSkillPayload,
+    parseSubApiSkillCandidatesPayload,
     parseQuestGenJson,
     parseAchievementGenJson,
     buildBuildingFacilityGenMessages,
@@ -119,6 +120,8 @@ let activeTab = 'status';
 let activeSkillFilter = 'all';
 let skillGenHint = '';
 let skillGenCat = 'auto';
+let skillCandidates = [];
+let skillDeduceStatus = null;
 let achGenHint = '';
 let activeShopCategory = '全部';
 let shopSearchQuery = '';
@@ -811,10 +814,38 @@ function renderSkillsTab(state) {
                     <option value="passive" ${skillGenCat === 'passive' ? 'selected' : ''}>被动技能 (专精)</option>
                     <option value="ability" ${skillGenCat === 'ability' ? 'selected' : ''}>异能 / 血统</option>
                 </select>
-                <button class="wns-btn gold" data-action="subapi-comprehend-skill" ${subApiBusy || state.exp < SUBAPI_SKILL_DEDUCE_COST ? 'disabled' : ''}>
-                    ${subApiBusy ? '推演中...' : `⚡ 消耗 ${SUBAPI_SKILL_DEDUCE_COST} 经验推演新技能`}
+                <button class="wns-btn gold" data-action="subapi-comprehend-skill" ${subApiBusy ? 'disabled' : ''}>
+                    ${subApiBusy ? '推演中...' : `🔍 推演候选技能（选定领悟消耗 ${SUBAPI_SKILL_DEDUCE_COST} 经验）`}
                 </button>
+                ${skillCandidates.length > 0 ? `<button class="wns-btn rose" data-action="clear-skill-candidates">🧹 清空候选</button>` : ''}
             </div>
+            ${skillDeduceStatus ? `
+                <div class="wns-status-banner ${skillDeduceStatus.ok ? 'ok' : 'err'}" style="margin-top:6px;">
+                    ${escapeHtml(skillDeduceStatus.message)}
+                </div>
+            ` : ''}
+            ${skillCandidates.length > 0 ? `
+                <div class="wns-grid" style="margin-top:8px;">
+                    ${skillCandidates.map((cand) => {
+                        const meta = RARITY_META[cand.rarity] || RARITY_META['稀有'];
+                        const catLabel = /被动|passive/i.test(cand.category) ? '被动专精' : /异能|ability|血统/i.test(cand.category) ? '异能血统' : '主动战技';
+                        const canAdopt = state.exp >= SUBAPI_SKILL_DEDUCE_COST;
+                        return `
+                            <div class="wns-card" style="border-color:${meta.color}66;">
+                                <div class="wns-card-header">
+                                    <span class="wns-card-title">${escapeHtml(cand.name)}</span>
+                                    <span class="wns-rarity" style="color:${meta.color}">${escapeHtml(catLabel)} · ${escapeHtml(cand.rarity)}</span>
+                                </div>
+                                <div class="wns-muted">${escapeHtml(cand.desc || '系统推演技能')}</div>
+                                ${renderMvuSpecPreview(cand.mvuSpec)}
+                                <div style="margin-top:auto;display:flex;gap:6px;flex-wrap:wrap;">
+                                    <button class="wns-btn emerald" data-action="adopt-deduced-skill" data-id="${cand.id}" ${canAdopt ? '' : 'disabled'}>✨ 领悟习得 (${SUBAPI_SKILL_DEDUCE_COST}经验)</button>
+                                </div>
+                            </div>
+                        `;
+                    }).join('')}
+                </div>
+            ` : ''}
         </div>
 
         ${mvuSectionHtml}
@@ -1914,10 +1945,6 @@ async function handleModalClick(e) {
             if (hInput) skillGenHint = hInput.value.trim();
             if (cSelect) skillGenCat = cSelect.value || 'auto';
 
-            if (state.exp < SUBAPI_SKILL_DEDUCE_COST) {
-                showToast(`通用经验不足（需要 ${SUBAPI_SKILL_DEDUCE_COST}，当前 ${state.exp}）。`, '【经验不足】');
-                break;
-            }
             const cfg = getSubApiConfig();
             if (!cfg.enabled) {
                 showToast('请先在「副API设置」中启用并配置独立副API，才能实时推演技能！', '【需要启用副API】');
@@ -1926,6 +1953,7 @@ async function handleModalClick(e) {
             }
 
             subApiBusy = true;
+            skillDeduceStatus = { ok: true, message: `正在连接副API（${cfg.model || cfg.provider}）推演候选技能，请稍候...` };
             renderModal();
             const wbRulesText = await getBoundWbRulesText(cfg);
             const messages = buildSkillComprehendMessages(
@@ -1939,26 +1967,48 @@ async function handleModalClick(e) {
             const res = await callSubApi(cfg, messages, { stContext: getSTContext(), stRequestHeaders: stRequestHeadersFn, minMaxTokens: 4096 });
             subApiBusy = false;
             if (!res.ok) {
+                skillDeduceStatus = { ok: false, message: `技能推演失败（未扣除经验）：${res.error}` };
                 showToast(`技能推演失败（已保护经验未扣除）：${res.error}`, '【副API错误】');
                 break;
             }
-            const parsedSkill = parseSubApiSkillPayload(res.text);
-            if (!parsedSkill || !parsedSkill.name) {
+            const cands = parseSubApiSkillCandidatesPayload(res.text);
+            if (!cands || cands.length === 0) {
+                skillDeduceStatus = { ok: false, message: '副API未返回有效的候选技能列表（未扣除经验），请重试。' };
                 showToast('副API未返回有效的技能推演数据（已保护经验未扣除），请重试。', '【解析提示】');
                 break;
             }
+            skillCandidates = cands;
+            skillDeduceStatus = { ok: true, message: `已推演出 ${cands.length} 个候选技能（暂未扣经验），请挑选心仪的一项点击「领悟习得」。` };
+            break;
+        }
+        case 'clear-skill-candidates':
+            skillCandidates = [];
+            skillDeduceStatus = null;
+            break;
+        case 'adopt-deduced-skill': {
+            const cand = skillCandidates.find((c) => c.id === target.dataset.id);
+            if (!cand) {
+                showToast('未找到该候选技能，请重新推演', '【技能领悟】');
+                break;
+            }
             const liveState = getState();
+            if (liveState.exp < SUBAPI_SKILL_DEDUCE_COST) {
+                showToast(`通用经验不足（领悟需 ${SUBAPI_SKILL_DEDUCE_COST}，当前 ${liveState.exp}）。`, '【经验不足】');
+                break;
+            }
             liveState.exp -= SUBAPI_SKILL_DEDUCE_COST;
             const applyRes = learnOrUpgradeSkill(liveState, {
-                name: parsedSkill.name,
-                category: parsedSkill.category,
-                rarity: parsedSkill.rarity,
-                desc: parsedSkill.desc,
-                mvuSpec: parsedSkill.mvuSpec,
+                name: cand.name,
+                category: cand.category,
+                rarity: cand.rarity,
+                desc: cand.desc,
+                mvuSpec: cand.mvuSpec,
             });
             if (applyRes.ok) {
                 if (applyRes.skill) await tryAutoSyncSkillToMvu(applyRes.skill);
-                showToast(applyRes.message, '【技能推演成功！】');
+                skillCandidates = [];
+                skillDeduceStatus = null;
+                showToast(applyRes.message, '【技能领悟成功！】');
                 needSave = true;
             } else {
                 liveState.exp += SUBAPI_SKILL_DEDUCE_COST;
