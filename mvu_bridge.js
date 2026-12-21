@@ -37,9 +37,27 @@ export const MVU_TACTICAL_UNLOCK_COST = 150;
 export const MVU_TRAIT_AWAKEN_COST = 100;
 
 export const MVU_VALID_ITEM_CATEGORIES = [
-    '武器弹药', '护甲衣物', '医疗药品', '食物与水',
-    '工具零件', '燃料能源', '材料素材', '贵重物品', '其他杂物',
+    '食物与水', '医疗药品', '建筑材料', '武器弹药',
+    '燃料能源', '工具零件', '护甲衣物', '载具配件', '其他杂物',
 ];
+
+export function inferMvuItemCategory(specCategory, sysCategory = '', name = '', desc = '', tags = []) {
+    const raw = String(specCategory || '').trim();
+    if (MVU_VALID_ITEM_CATEGORIES.includes(raw)) return raw;
+    const tagStr = Array.isArray(tags) ? tags.join(' ') : String(tags || '');
+    const text = `${raw} ${name || ''} ${desc || ''} ${tagStr}`;
+    if (/武器|枪|刀|剑|斧|炮|弹药|子弹|榴弹|手雷|地雷|箭矢/.test(text)) return '武器弹药';
+    if (/护甲|防具|衣|甲|头盔|手套|战靴|背包|护膝/.test(text)) return '护甲衣物';
+    if (/医疗|治疗|药|针|剂|绷带|止血|凝胶|血清|疫苗|稳定|急救|康复|消毒|糖原|恢复/.test(text)) return '医疗药品';
+    if (/食物|水|口粮|罐头|饼干|饮|餐|肉干|压缩/.test(text)) return '食物与水';
+    if (/燃料|电池|汽油|柴油|核能|能源|电芯/.test(text)) return '燃料能源';
+    if (/载具配件|车载|引擎|轮胎|装甲板|挂架/.test(text)) return '载具配件';
+    if (/建筑材料|建材|钢材|水泥|木材|砖/.test(text)) return '建筑材料';
+    if (/工具|零件|组件|芯片|电子|元件|维修|信标/.test(text)) return '工具零件';
+    if (sysCategory === '武器防具') return '武器弹药';
+    if (sysCategory === '材料奇物') return '工具零件';
+    return '其他杂物';
+}
 
 export const MVU_VALID_SLOTS = [
     '头部', '面部', '躯干', '手臂', '手部', '腿部', '脚部', '主手', '副手', '背负',
@@ -2223,7 +2241,13 @@ function inferArcBlueprintMaterials(targetName, targetCategory, desc, scale = 1)
 
     // 4. 装备配件 -> 车载配件写入 /物品/载具配件；枪械配件尝试 MVU 改装烘焙进主手武器
     if (cat === '装备配件') {
-        const isVehiclePart = /车载|引擎|轮胎|装甲|防撞|挂架|货厢|履带|航电/.test(item.name + item.desc);
+        const partText = `${item.name || ''} ${item.desc || ''}`;
+        const isExplicitWeaponMod = !/车载|车体|车用|船用|机载/.test(partText)
+            && (/导轨|枪口|枪管|弹匣|瞄具|瞄准镜|红点|全息|倍镜|消音|抑制器|握把|枪托|长枪|步枪|手枪|狙击|动能武器|能源武器/.test(partText)
+                || /武器配件|武器改装/.test(Array.isArray(item.mvuSpec?.tags) ? item.mvuSpec.tags.join(' ') : ''));
+        const isVehiclePart = !isExplicitWeaponMod
+            && (/车载|车体|车用|引擎|轮胎|车体装甲|车载装甲|防弹钢板|装甲板|防撞|牛栏|挂架|货厢|履带|航电/.test(partText)
+                || item.mvuSpec?.category === '载具配件');
         if (isVehiclePart) {
             const pType = inferVehiclePartType(item.name, item.desc);
             const maxD = Math.round(180 * scale);
@@ -2268,20 +2292,29 @@ function inferArcBlueprintMaterials(targetName, targetCategory, desc, scale = 1)
             }
         }
 
+        const modSpec = item.mvuSpec && typeof item.mvuSpec === 'object' ? item.mvuSpec : null;
+        const { tags: specModTags, effects: specModEffects } = modSpec
+            ? sanitizeMvuTagsAndEffects(modSpec.tags, modSpec.effects)
+            : { tags: [], effects: {} };
+        const finalModTags = Array.from(new Set(['武器配件', ...specModTags]));
+        const finalModEffects = Object.keys(specModEffects).length > 0
+            ? specModEffects
+            : { '武器改装': item.desc || '可加装至对应武器提升实战性能' };
+
         const total = upsertBagItemEntry(statData, item.name, {
-            emoji: '🔧',
+            emoji: modSpec?.emoji || '🔧',
             count: qty,
             quality,
             origin,
-            weight: 0.4,
+            weight: Number.isFinite(Number(modSpec?.weight)) && Number(modSpec.weight) > 0 ? Number(modSpec.weight) : 0.4,
             condition: 100,
             category: '工具零件',
             slot: '',
             cumbersomeness: 0,
             cumbersomeness_offset: 0,
             carry_bonus: 0,
-            tags: ['武器配件'],
-            effects: {},
+            tags: finalModTags,
+            effects: finalModEffects,
             detail: `【系统具现·${quality}】${item.desc}`,
         });
         return { ok: true, targetPath: `/物品/${item.name}`, message: `配件【${item.name}】×${qty} 已存入 MVU 背包（现有 ${total} 件）！` };
@@ -2293,9 +2326,7 @@ function inferArcBlueprintMaterials(targetName, targetCategory, desc, scale = 1)
         && ((Array.isArray(item.mvuSpec.tags) && item.mvuSpec.tags.length > 0)
             || (item.mvuSpec.effects && Object.keys(item.mvuSpec.effects).length > 0))) {
         const spec = item.mvuSpec;
-        const validCat = MVU_VALID_ITEM_CATEGORIES.includes(spec.category)
-            ? spec.category
-            : (cat === '武器防具' ? '武器弹药' : '其他杂物');
+        const validCat = inferMvuItemCategory(spec.category, cat, item.name, item.desc, spec.tags);
         const validSlot = MVU_VALID_SLOTS.includes(spec.slot) ? spec.slot : '';
         const { tags: cleanTags, effects: cleanEffects } = sanitizeMvuTagsAndEffects(spec.tags, spec.effects);
         const hasAoeTag = cleanTags.some((t) => /^(?:范围|群体)\s*[:：]?/.test(String(t || '')));
