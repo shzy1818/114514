@@ -59,6 +59,8 @@ import {
     parseSubApiSkillPayload,
     parseQuestGenJson,
     parseAchievementGenJson,
+    buildBuildingFacilityGenMessages,
+    parseBuildingFacilityGenJson,
     hasSystemTags,
     detectBoundWorldbookName,
     fetchAvailableWorldbookNames,
@@ -97,6 +99,11 @@ import {
     MVU_GUN_SILENCE_PURGE_COST,
     purgeMvuNegativeTrait,
     purgeGunSilenceCurse,
+    deployBuildingBeaconToMvu,
+    MVU_SHELTER_UPGRADE_SPECS,
+    upgradeMvuShelterAttr,
+    upgradeMvuCampBuilding,
+    applyMvuBuildingFacility,
 } from './mvu_bridge.js';
 import {
     ensureCharacterBlueprintWorldbook,
@@ -115,6 +122,10 @@ let activeShopCategory = '全部';
 let shopSearchQuery = '';
 let shopSearchCat = '全部';
 let shopSearchTier = 'gradient';
+let buildingFacilityQuery = '';
+let buildingTargetValue = '';
+let buildingFacilityOptions = [];
+let buildingFacilityStatus = null;
 let gachaThemeId = 'all';
 let gachaWishKeyword = '';
 let bagFilter = '全部';
@@ -364,6 +375,19 @@ function closeModal() {
     modal?.classList.remove('open');
 }
 
+function appendTextToChatInput(text) {
+    const ta = document.getElementById('send_textarea');
+    if (!ta) return false;
+    const clean = String(text || '').trim();
+    if (!clean) return false;
+    const existing = String(ta.value || '').trim();
+    ta.value = existing ? `${existing}\n${clean}` : clean;
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+    ta.dispatchEvent(new Event('change', { bubbles: true }));
+    ta.focus();
+    return true;
+}
+
 function getSubApiBadgeInfo() {
     const cfg = getSubApiConfig();
     if (subApiBusy) return { cls: 'busy', label: '副API: 生成中...' };
@@ -386,11 +410,13 @@ function renderModal() {
             + (mvuDigest.matterReconstruct?.enabled ? 1 : 0)
         : 0;
     const totalSkillTabCount = state.skills.length + nativeMvuSkillCount;
+    const totalBuildingCount = mvuDigest ? ((mvuDigest.shelters?.length || 0) + (mvuDigest.camp?.buildings?.length || 0)) : 0;
     const tabs = [
         { id: 'status', label: '属性面板' },
         { id: 'skills', label: `技能/异能 (${totalSkillTabCount})` },
         { id: 'quests', label: '任务与成就' },
         { id: 'shop', label: '系统商城' },
+        { id: 'building', label: `建筑升级 (${totalBuildingCount})` },
         { id: 'gacha', label: '幸运轮盘' },
         { id: 'bag', label: `系统背包 (${state.inventory.length})` },
         { id: 'subapi', label: '副API设置' },
@@ -433,6 +459,7 @@ function renderTabBody(state) {
         case 'skills': return renderSkillsTab(state);
         case 'quests': return renderQuestsTab(state);
         case 'shop': return renderShopTab(state);
+        case 'building': return renderBuildingTab(state);
         case 'gacha': return renderGachaTab(state);
         case 'bag': return renderBagTab(state);
         case 'subapi': return renderSubApiTab(state);
@@ -1008,6 +1035,126 @@ function renderShopTab(state) {
     `;
 }
 
+function renderBuildingTab(state) {
+    const mvuDigest = getMvuDigestSafe();
+    if (!mvuDigest) {
+        return `<div class="wns-empty">当前对话未检测到《缄默之秋3.5》MVU 建筑与营地数据。</div>`;
+    }
+    const shelters = mvuDigest.shelters || [];
+    const camp = mvuDigest.camp || { established: false, name: '', location: '', morale: 50, beds: 0, buildings: [] };
+    const campBuildings = camp.buildings || [];
+
+    const targetOptions = [
+        ...shelters.map((sh) => ({ value: `shelter::${sh.name}`, label: `🏠 庇护所：${sh.name} (${sh.type})` })),
+        ...campBuildings.map((b) => ({ value: `camp_replace::${b.name}`, label: `⛺ 营地建筑：${b.name} (${b.type} Lv.${b.level})` })),
+        { value: 'camp_new::', label: `⛺ 营地新建独立建筑${camp.name ? `（${camp.name}）` : ''}` },
+    ];
+    if (!buildingTargetValue || !targetOptions.some((o) => o.value === buildingTargetValue)) {
+        buildingTargetValue = targetOptions[0]?.value || 'camp_new::';
+    }
+
+    const slotLabelMap = { power: '供能', water: '供水', defense: '防御', facilities: '设施' };
+
+    return `
+        <div class="wns-search-terminal">
+            <div class="wns-card-header">
+                <span class="wns-card-title" style="color:var(--wns-cyan);">🏗️ 副API 建筑设施生成与部署/替换终端</span>
+                <span class="wns-muted">可用通用点：<b style="color:var(--wns-gold)">${state.points}</b></span>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                <input id="wns-bld-facility-input" class="wns-input" style="flex:2;min-width:210px;" value="${escapeHtml(buildingFacilityQuery)}" placeholder="输入需求设施（如：冷聚变发电堆 / 自动近防炮塔 / 无菌医疗舱 / 闭环净水站）" />
+                <select id="wns-bld-target-select" class="wns-select" style="flex:1;min-width:190px;">
+                    ${targetOptions.map((o) => `<option value="${escapeHtml(o.value)}" ${buildingTargetValue === o.value ? 'selected' : ''}>${escapeHtml(o.label)}</option>`).join('')}
+                </select>
+                <button class="wns-btn gold" data-action="subapi-gen-facility" ${subApiBusy ? 'disabled' : ''}>${subApiBusy ? '生成中...' : '🔍 生成设施选项'}</button>
+            </div>
+            ${buildingFacilityStatus ? `
+                <div class="wns-status-banner ${buildingFacilityStatus.ok ? 'ok' : 'err'}" style="margin-top:4px;">
+                    ${escapeHtml(buildingFacilityStatus.message)}
+                </div>
+            ` : ''}
+            ${buildingFacilityOptions.length > 0 ? `
+                <div class="wns-grid" style="margin-top:8px;">
+                    ${buildingFacilityOptions.map((fac) => {
+                        const meta = RARITY_META[fac.rarity] || RARITY_META['稀有'];
+                        const canAfford = state.points >= fac.price;
+                        const isCampNew = buildingTargetValue.startsWith('camp_new::');
+                        return `
+                            <div class="wns-card" style="border-color:${meta.color}66;">
+                                <div class="wns-card-header">
+                                    <span class="wns-card-title">${escapeHtml(fac.name)}</span>
+                                    <span class="wns-rarity" style="color:${meta.color}">${escapeHtml(fac.rarity)} · ${fac.price}点</span>
+                                </div>
+                                <div class="wns-muted">[${slotLabelMap[fac.slotField] || '设施'}槽位 · 营地:${escapeHtml(fac.campType)} Lv.${fac.level}${fac.capacityBonus > 0 ? ` · +${fac.capacityBonus}容量` : ''}]</div>
+                                <div class="wns-muted" style="color:#a7f3d0;">效果：${escapeHtml(fac.effect)}</div>
+                                <div class="wns-muted">${escapeHtml(fac.desc)}</div>
+                                <div style="margin-top:auto;display:flex;gap:6px;flex-wrap:wrap;">
+                                    <button class="wns-btn emerald" data-action="mvu-deploy-facility" data-id="${fac.id}" ${canAfford ? '' : 'disabled'}>⚡ 点数部署 (${fac.price}点)</button>
+                                    ${!isCampNew ? `<button class="wns-btn gold" data-action="mvu-replace-facility" data-id="${fac.id}" ${canAfford ? '' : 'disabled'}>🔄 点数替换 (${fac.price}点)</button>` : ''}
+                                </div>
+                            </div>
+                        `;
+                    }).join('')}
+                </div>
+            ` : ''}
+        </div>
+
+        <div class="wns-section-title">🏠 个人庇护所（MVU /建筑 · ${shelters.length}）</div>
+        ${shelters.length === 0
+            ? `<div class="wns-empty">当前 MVU /建筑 暂无已展开的个人庇护所（可在商城购买「建筑设施」投放信标并在合适地点展开）。</div>`
+            : `<div class="wns-grid">
+                ${shelters.map((sh) => `
+                    <div class="wns-card" style="border-color:rgba(56,189,248,0.45);">
+                        <div class="wns-card-header">
+                            <span class="wns-card-title">🏠 ${escapeHtml(sh.name)}</span>
+                            <span class="wns-mvu-tag-pill">${escapeHtml(sh.type)} · ${escapeHtml(sh.status)}(${sh.condition}%)</span>
+                        </div>
+                        <div class="wns-muted">📍 所在地：${escapeHtml(sh.location || '未知')} · 👥 容量：<b>${sh.capacity}</b> 人</div>
+                        <div class="wns-muted">⚡ 供能：${escapeHtml(sh.power || '无')}</div>
+                        <div class="wns-muted">💧 供水：${escapeHtml(sh.water || '无')}</div>
+                        <div class="wns-muted">🛡️ 防御：${escapeHtml(sh.defense || '无')}</div>
+                        <div class="wns-muted">🧰 设施：${escapeHtml(sh.facilities || '无')}</div>
+                        <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;">
+                            ${Object.entries(MVU_SHELTER_UPGRADE_SPECS).map(([key, spec]) => {
+                                const disabled = state.points < spec.cost || (key === 'repair' && sh.condition >= 100);
+                                return `<button class="wns-btn ${key === 'repair' ? 'emerald' : 'gold'}" data-action="mvu-upgrade-shelter" data-name="${escapeHtml(sh.name)}" data-key="${key}" ${disabled ? 'disabled' : ''}>${escapeHtml(spec.label)} (${spec.cost}点)</button>`;
+                            }).join('')}
+                            <button class="wns-btn" data-action="select-bld-target" data-val="shelter::${escapeHtml(sh.name)}">🎯 设为设施目标</button>
+                        </div>
+                    </div>
+                `).join('')}
+            </div>`
+        }
+
+        <div class="wns-section-title" style="margin-top:12px;">⛺ 营地建筑（MVU /营地/建筑 · ${campBuildings.length}）${camp.name ? ` · ${escapeHtml(camp.name)} (床位 ${camp.beds} · 士气 ${camp.morale})` : ''}</div>
+        ${campBuildings.length === 0
+            ? `<div class="wns-empty">当前 MVU /营地/建筑 暂无营地建筑（可在上方选择「营地新建独立建筑」直接通过副API生成并点数部署）。</div>`
+            : `<div class="wns-grid">
+                ${campBuildings.map((b) => {
+                    const lvCost = b.level * 150;
+                    const canLv = b.level < 5 && state.points >= lvCost;
+                    const canRepair = b.condition < 100 && state.points >= 80;
+                    return `
+                        <div class="wns-card" style="border-color:rgba(52,211,153,0.45);">
+                            <div class="wns-card-header">
+                                <span class="wns-card-title">⛺ ${escapeHtml(b.name)}</span>
+                                <span class="wns-mvu-tag-pill">${escapeHtml(b.type)} · Lv.${b.level}/5 · ${escapeHtml(b.status)}(${b.condition}%)</span>
+                            </div>
+                            <div class="wns-muted" style="color:#a7f3d0;">效果：${escapeHtml(b.effect || '无')}</div>
+                            ${b.desc ? `<div class="wns-muted">${escapeHtml(b.desc)}</div>` : ''}
+                            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;">
+                                <button class="wns-btn gold" data-action="mvu-upgrade-camp-bld" data-name="${escapeHtml(b.name)}" data-mode="level" ${canLv ? '' : 'disabled'}>${b.level >= 5 ? '已满级 Lv.5' : `⬆️ 升级 Lv.${b.level + 1} (${lvCost}点)`}</button>
+                                <button class="wns-btn emerald" data-action="mvu-upgrade-camp-bld" data-name="${escapeHtml(b.name)}" data-mode="repair" ${canRepair ? '' : 'disabled'}>🔧 修缮 (80点)</button>
+                                <button class="wns-btn" data-action="select-bld-target" data-val="camp_replace::${escapeHtml(b.name)}">🎯 设为替换目标</button>
+                            </div>
+                        </div>
+                    `;
+                }).join('')}
+            </div>`
+        }
+    `;
+}
+
 function renderGachaTab(state) {
     const pityRemain = Math.max(1, 50 - state.gachaPitySSR);
     const mvuDigest = getMvuDigestSafe();
@@ -1085,8 +1232,9 @@ function renderBagTab(state) {
                     const meta = RARITY_META[it.rarity] || RARITY_META['普通'];
                     const labels = getEquipActionLabels(it);
                     const isEquip = EQUIPPABLE_CATEGORIES.includes(it.category) || it.type === '装备' || it.effect?.kind === 'equip';
+                    const isBuildingBeacon = it.category === '建筑设施' || it.effect?.kind === 'deployBuilding';
                     const isBpOrSk = it.category === '制造图纸' || ['主动技能', '被动技能', '异能血统'].includes(it.category) || it.effect?.kind === 'learnBlueprint' || it.effect?.kind === 'learnSkill';
-                    const btnLabel = isEquip ? (it.equipped ? labels.off : labels.on) : labels.on;
+                    const btnLabel = isBuildingBeacon ? '🏗️ 展开建筑' : (isEquip ? (it.equipped ? labels.off : labels.on) : labels.on);
                     const bonusHtml = formatAttrBonuses(it.attrBonuses);
                     return `
                         <div class="wns-card" style="border-color:${meta.color}55;">
@@ -1096,6 +1244,7 @@ function renderBagTab(state) {
                             </div>
                             <div class="wns-muted">[${escapeHtml(it.category || it.type)}] ${it.equipped ? '· <b style="color:var(--wns-emerald)">已激活/穿戴</b>' : ''}${it.mvuSpec ? ' · <span style="color:var(--wns-sky)">📜 已按主卡规范预生成</span>' : ''}</div>
                             <div class="wns-muted">${escapeHtml(it.desc)}</div>
+                            ${isBuildingBeacon && it.buildingSpec?.siteRequirement ? `<div class="wns-muted" style="color:var(--wns-gold);">📍 选址要求：${escapeHtml(it.buildingSpec.siteRequirement)}</div>` : ''}
                             ${renderMvuSpecPreview(it.mvuSpec)}
                             ${bonusHtml ? `<div class="wns-bonus-row">${bonusHtml}</div>` : ''}
                             <div style="margin-top:auto;display:flex;gap:6px;flex-wrap:wrap;">
@@ -1916,6 +2065,23 @@ async function handleModalClick(e) {
             break;
         case 'use-item': {
             const targetItem = state.inventory.find((i) => i.id === target.dataset.id);
+            if (targetItem && (targetItem.category === '建筑设施' || targetItem.effect?.kind === 'deployBuilding')) {
+                const ctx = getSTContext();
+                const rec = findLatestMvuRecord(ctx);
+                const curLoc = String(rec?.bundle?.stat_data?.['环境']?.location || '').trim();
+                const bSpec = targetItem.buildingSpec || {};
+                const bName = bSpec.buildingName || targetItem.name;
+                const siteReq = bSpec.siteRequirement || '需在相对开阔且地基稳固的地点展开';
+                const actionLine = `我在${curLoc ? `【${curLoc}】` : '当前位置'}取出并激活了【${targetItem.name}】，尝试在此处空间展开建筑【${bName}】（类型：${bSpec.buildingType || '据点'}，容量：${bSpec.capacity ?? 4}人；供能：${bSpec.power || '独立供能'}；供水：${bSpec.water || '净水系统'}；防御：${bSpec.defense || '装甲防护'}；设施：${bSpec.facilities || '基础生活与仓储设施'}；选址要求：${siteReq}）。`;
+                const filled = appendTextToChatInput(actionLine);
+                if (filled) {
+                    closeModal();
+                    showToast(`已将【${bName}】的展开指令填入输入框（未直接写入MVU，请发送由正文AI处理）`, '【建筑展开】');
+                } else {
+                    showToast('未找到聊天输入框，无法填入展开指令', '【建筑展开】');
+                }
+                break;
+            }
             const wasSkillOrBlueprint = targetItem && (targetItem.category === '制造图纸' || targetItem.effect?.kind === 'learnBlueprint' || targetItem.effect?.kind === 'learnSkill' || ['主动技能', '被动技能', '异能血统'].includes(targetItem.category));
             const res = useInventoryItem(state, target.dataset.id);
             showToast(res.ok ? res.message : res.reason, '【背包物品】');
@@ -2176,6 +2342,110 @@ async function handleModalClick(e) {
             }
             break;
         }
+        case 'mvu-upgrade-shelter': {
+            const ctx = getSTContext();
+            const rec = findLatestMvuRecord(ctx);
+            if (!rec?.bundle?.stat_data) {
+                showToast('未检测到当前对话的 MVU 变量数据', '【建筑升级】');
+                break;
+            }
+            const res = upgradeMvuShelterAttr(rec.bundle.stat_data, state, target.dataset.name, target.dataset.key);
+            if (res.ok) await commitMvuRecord(rec, ctx);
+            showToast(res.ok ? res.message : res.reason, '【建筑升级】');
+            needSave = res.ok;
+            break;
+        }
+        case 'mvu-upgrade-camp-bld': {
+            const ctx = getSTContext();
+            const rec = findLatestMvuRecord(ctx);
+            if (!rec?.bundle?.stat_data) {
+                showToast('未检测到当前对话的 MVU 变量数据', '【建筑升级】');
+                break;
+            }
+            const res = upgradeMvuCampBuilding(rec.bundle.stat_data, state, target.dataset.name, target.dataset.mode || 'level');
+            if (res.ok) await commitMvuRecord(rec, ctx);
+            showToast(res.ok ? res.message : res.reason, '【营地升级】');
+            needSave = res.ok;
+            break;
+        }
+        case 'select-bld-target':
+            buildingTargetValue = target.dataset.val || '';
+            break;
+        case 'subapi-gen-facility': {
+            const qInput = document.getElementById('wns-bld-facility-input');
+            const tSelect = document.getElementById('wns-bld-target-select');
+            if (qInput) buildingFacilityQuery = qInput.value.trim();
+            if (tSelect) buildingTargetValue = tSelect.value;
+
+            const cfg = getSubApiConfig();
+            if (!cfg.enabled) {
+                showToast('请先在「副API设置」中启用并配置独立副API！', '【需要启用副API】');
+                activeTab = 'subapi';
+                break;
+            }
+            const [tKind, tName] = String(buildingTargetValue || '').split('::');
+            const targetKind = tKind === 'shelter' ? 'shelter' : 'camp';
+            const targetLabel = tKind === 'shelter'
+                ? `庇护所【${tName}】`
+                : tKind === 'camp_replace'
+                    ? `营地建筑【${tName}】`
+                    : '营地新建建筑';
+
+            subApiBusy = true;
+            buildingFacilityStatus = { ok: true, message: `正在连接副API（${cfg.model || cfg.provider}）生成设施方案...` };
+            renderModal();
+            const messages = buildBuildingFacilityGenMessages(
+                state,
+                getRecentChatMessages(cfg.contextTurns || 4),
+                { query: buildingFacilityQuery, targetLabel, targetKind },
+                cfg.extraPrompt,
+                getMvuDigestSafe(),
+            );
+            const res = await callSubApi(cfg, messages, { stContext: getSTContext(), stRequestHeaders: stRequestHeadersFn, minMaxTokens: 4096 });
+            subApiBusy = false;
+            if (!res.ok) {
+                buildingFacilityStatus = { ok: false, message: `副API生成失败：${res.error}` };
+                showToast(`副API生成设施失败：${res.error}`, '【副API错误】');
+                break;
+            }
+            const parsed = parseBuildingFacilityGenJson(res.text);
+            if (parsed.length === 0) {
+                buildingFacilityStatus = { ok: false, message: '副API返回格式无法解析为设施列表，请重试。' };
+                showToast('副API返回未能解析为设施选项', '【格式异常】');
+                break;
+            }
+            buildingFacilityOptions = parsed;
+            buildingFacilityStatus = { ok: true, message: `已生成 ${parsed.length} 个设施方案，可直接点击部署或替换。` };
+            break;
+        }
+        case 'mvu-deploy-facility':
+        case 'mvu-replace-facility': {
+            const fac = buildingFacilityOptions.find((f) => f.id === target.dataset.id);
+            if (!fac) {
+                showToast('未找到该设施方案，请重新生成', '【建筑部署】');
+                break;
+            }
+            const ctx = getSTContext();
+            const rec = findLatestMvuRecord(ctx);
+            if (!rec?.bundle?.stat_data) {
+                showToast('未检测到当前对话的 MVU 变量数据', '【建筑部署】');
+                break;
+            }
+            const tSelect = document.getElementById('wns-bld-target-select');
+            if (tSelect) buildingTargetValue = tSelect.value;
+            const [tKind, tName] = String(buildingTargetValue || '').split('::');
+            const targetKind = tKind === 'shelter' ? 'shelter' : 'camp';
+            const mode = action === 'mvu-replace-facility' ? 'replace' : 'append';
+            const res = applyMvuBuildingFacility(rec.bundle.stat_data, state, fac, {
+                targetKind,
+                targetName: tName || '',
+                mode,
+            });
+            if (res.ok) await commitMvuRecord(rec, ctx);
+            showToast(res.ok ? res.message : res.reason, mode === 'replace' ? '【建筑替换】' : '【建筑部署】');
+            needSave = res.ok;
+            break;
+        }
         case 'subapi-search-shop':
         case 'subapi-random-shop': {
             const qInput = document.getElementById('wns-shop-search-input');
@@ -2366,6 +2636,15 @@ async function handleModalChange(e) {
     }
     if (target.id === 'wns-shop-search-input') {
         shopSearchQuery = target.value;
+        return;
+    }
+    if (target.id === 'wns-bld-facility-input') {
+        buildingFacilityQuery = target.value;
+        return;
+    }
+    if (target.id === 'wns-bld-target-select') {
+        buildingTargetValue = target.value;
+        renderModal();
         return;
     }
     if (target.id === 'wns-shop-search-cat') {

@@ -3,7 +3,7 @@
  * 严格遵循角色卡内嵌 ZOD Schema 与世界书条目 11/12/13/14/31/591 规范。
  */
 
-import { addLog, pushPendingAction, checkAutoAchievements, applySystemTags, getTitleEffect, deriveBlueprintTargetDesc } from './core.js';
+import { addLog, pushPendingAction, checkAutoAchievements, applySystemTags, getTitleEffect, deriveBlueprintTargetDesc, normalizeBuildingSpec } from './core.js';
 
 export const JMZQ_SPECIAL_KEYS = [
     { key: 'S', name: '力量', desc: '负重上限、近战与投掷伤害、物理破坏' },
@@ -44,6 +44,23 @@ export const MVU_VALID_ITEM_CATEGORIES = [
 export const MVU_VALID_SLOTS = [
     '头部', '面部', '躯干', '手臂', '手部', '腿部', '脚部', '主手', '副手', '背负',
 ];
+
+export const MVU_VALID_SHELTER_TYPES = [
+    '固定住宅', '地下设施', '工业据点', '军事设施', '临时据点', '水上据点', '其他',
+];
+
+export const MVU_CAMP_BUILDING_TYPES = [
+    '居住', '防御', '生产', '仓储', '医疗', '训练', '研究', '其他',
+];
+
+export const MVU_SHELTER_UPGRADE_SPECS = {
+    capacity: { label: '居所扩容 (+2人)', cost: 120 },
+    power: { label: '供能系统升级', cost: 180 },
+    water: { label: '供水净水升级', cost: 160 },
+    defense: { label: '防御体系强化', cost: 220 },
+    facilities: { label: '功能设施扩展', cost: 200 },
+    repair: { label: '全面修缮 (100%)', cost: 80 },
+};
 
 export function sanitizeMvuTagsAndEffects(tags = [], effects = {}) {
     let cleanTags = Array.isArray(tags) ? tags.map((t) => String(t || '').trim()).filter(Boolean) : [];
@@ -628,6 +645,44 @@ export function extractJmzqDigest(statData, sysState = null) {
             sysState?.purgedCurses?.gunSilence
             || (Array.isArray(statData['特质']?.['自定义']) && statData['特质']['自定义'].includes('[系统法则]枪声寂灭豁免')),
         ),
+        shelters: Object.entries(statData['建筑'] || {})
+            .filter(([, sh]) => sh && typeof sh === 'object')
+            .map(([name, sh]) => ({
+                name,
+                type: String(sh.type || '其他'),
+                status: String(sh.status || '完好'),
+                condition: Number(sh.condition) ?? 100,
+                location: String(sh.location || ''),
+                desc: String(sh.desc || ''),
+                capacity: Number(sh.capacity) || 0,
+                power: String(sh.power || ''),
+                water: String(sh.water || ''),
+                defense: String(sh.defense || ''),
+                facilities: String(sh.facilities || ''),
+            })),
+        camp: (() => {
+            const c = statData['营地'] && typeof statData['营地'] === 'object' ? statData['营地'] : {};
+            const bMap = c['建筑'] && typeof c['建筑'] === 'object' ? c['建筑'] : {};
+            return {
+                established: Boolean(c['已建立']),
+                name: String(c['名称'] || ''),
+                location: String(c['所在地'] || ''),
+                morale: Number(c['士气']) || 50,
+                defenseStatus: String(c['防御状态'] || ''),
+                beds: Number(c['经营']?.['床位']) || 0,
+                buildings: Object.entries(bMap)
+                    .filter(([, b]) => b && typeof b === 'object')
+                    .map(([name, b]) => ({
+                        name,
+                        type: String(b['类型'] || '其他'),
+                        level: Number(b['等级']) || 1,
+                        effect: String(b['效果'] || ''),
+                        condition: Number(b.condition) ?? 100,
+                        status: String(b.status || '完好'),
+                        desc: String(b.desc || ''),
+                    })),
+            };
+        })(),
     };
 }
 
@@ -1864,6 +1919,30 @@ export function materializeItemToMvu(statData, item, { qty = 1, forceBag = false
     const scale = RARITY_POWER_SCALE[item.rarity] || 1.0;
     const cat = item.category || '基础补给';
 
+    // 0.5 建筑设施 -> 作为「投放信标」存入 MVU /物品 背包，需在合适地点使用后才展开为 /建筑
+    if (cat === '建筑设施' || item.effect?.kind === 'deployBuilding') {
+        const bSpec = normalizeBuildingSpec(item.buildingSpec, item.name, item.desc);
+        const total = upsertBagItemEntry(statData, item.name, {
+            emoji: '📡',
+            count: qty,
+            quality,
+            origin: '原品军用',
+            weight: 0.8,
+            condition: 100,
+            category: '工具零件',
+            slot: '',
+            cumbersomeness: 0,
+            cumbersomeness_offset: 0,
+            carry_bonus: 0,
+            tags: ['功能道具', '建筑信标', '自身', '有效距离: 贴身(0)'],
+            effects: {
+                '展开建筑': `[消耗: 动作: 1件] [自身] [有效距离: 贴身(0)] 在合适地点激活信标，空间展开建筑【${bSpec.buildingName}】（类型：${bSpec.buildingType}，容量：${bSpec.capacity}人；供能：${bSpec.power}；供水：${bSpec.water}；防御：${bSpec.defense}；设施：${bSpec.facilities}；选址要求：${bSpec.siteRequirement}）`,
+            },
+            detail: `【系统具现·${quality}】空间建筑投放信标：激活后展开【${bSpec.buildingName}】（${bSpec.buildingType}，容量${bSpec.capacity}人）。供能：${bSpec.power}；供水：${bSpec.water}；防御：${bSpec.defense}；设施：${bSpec.facilities}；选址要求：${bSpec.siteRequirement}。${bSpec.desc}`,
+        });
+        return { ok: true, targetPath: `/物品/${item.name}`, message: `建筑投放信标【${item.name}】×${qty} 已移入终端背包（现有 ${total} 枚，请前往合适地点展开）！` };
+    }
+
     // 1. 义体改造 -> forceBag 时入 /物品 背包；否则直接植入特质 + 超频技能
     if (cat === '义体改造') {
         if (forceBag) {
@@ -2597,6 +2676,228 @@ function inferArcBlueprintMaterials(targetName, targetCategory, desc, scale = 1)
         detail: `【系统具现·${quality}】${resolvedDesc}`,
     };
     return { ok: true, targetPath: `/物品/${item.name}`, message: `【${item.name}】已存入 MVU 背包（/物品）！` };
+}
+
+// ==================== 建筑投放信标展开至 MVU /建筑 ====================
+
+export function deployBuildingBeaconToMvu(statData, sysState, itemId, { location = '' } = {}) {
+    if (!isJmzqStatData(statData)) return { ok: false, reason: '当前对话未检测到《缄默之秋3.5》MVU 数据' };
+    const idx = Array.isArray(sysState?.inventory) ? sysState.inventory.findIndex((it) => it.id === itemId) : -1;
+    if (idx === -1) return { ok: false, reason: '系统背包中不存在该建筑投放信标' };
+
+    const item = sysState.inventory[idx];
+    const bSpec = normalizeBuildingSpec(item.buildingSpec, item.name, item.desc);
+    const deployLocation = String(location || statData['环境']?.location || '').trim() || '当前选定据点';
+    const validType = MVU_VALID_SHELTER_TYPES.includes(bSpec.buildingType) ? bSpec.buildingType : '临时据点';
+
+    statData['建筑'] = statData['建筑'] || {};
+    let finalName = bSpec.buildingName;
+    if (statData['建筑'][finalName]) {
+        let seq = 2;
+        while (statData['建筑'][`${bSpec.buildingName} (${seq})`]) seq++;
+        finalName = `${bSpec.buildingName} (${seq})`;
+    }
+
+    statData['建筑'][finalName] = {
+        type: validType,
+        status: '完好',
+        condition: 100,
+        location: deployLocation,
+        desc: `${bSpec.desc}（通过【${item.name}】于【${deployLocation}】空间展开）`,
+        capacity: bSpec.capacity,
+        power: bSpec.power,
+        water: bSpec.water,
+        storage: {},
+        defense: bSpec.defense,
+        facilities: bSpec.facilities,
+    };
+
+    item.count -= 1;
+    if (item.count <= 0) {
+        sysState.inventory.splice(idx, 1);
+    }
+
+    const msg = `已在【${deployLocation}】激活【${item.name}】，空间展开建筑【${finalName}】（${validType}，容量 ${bSpec.capacity} 人）并写入 MVU /建筑 栏！`;
+    addLog(sysState, 'item', msg);
+    pushPendingAction(sysState, `宿主在【${deployLocation}】激活建筑投放信标【${item.name}】，空间展开了【${finalName}】（${validType}，供能：${bSpec.power}，防御：${bSpec.defense}）`);
+    return { ok: true, buildingName: finalName, location: deployLocation, message: msg };
+}
+
+// ==================== 建筑升级（庇护所 / 营地建筑属性升级 & 副API设施部署/替换） ====================
+
+function bumpUpgradeTierText(currentText, fallbackBase, upgradeNote) {
+    const raw = String(currentText || '').trim();
+    const m = raw.match(/\[系统强化 Lv\.(\d+)\]/);
+    const nextLv = m ? Number(m[1]) + 1 : 1;
+    const cleaned = raw.replace(/\s*\[系统强化 Lv\.\d+\].*$/, '').trim();
+    const base = (!cleaned || /^无稳定/.test(cleaned)) ? fallbackBase : cleaned;
+    return `${base} [系统强化 Lv.${nextLv}：${upgradeNote}]`;
+}
+
+export function upgradeMvuShelterAttr(statData, sysState, shelterName, attrKey) {
+    if (!isJmzqStatData(statData)) return { ok: false, reason: '当前对话未检测到《缄默之秋3.5》MVU 数据' };
+    const spec = MVU_SHELTER_UPGRADE_SPECS[attrKey];
+    if (!spec) return { ok: false, reason: `未知的庇护所升级项: ${attrKey}` };
+    const sh = statData['建筑']?.[shelterName];
+    if (!sh || typeof sh !== 'object') {
+        return { ok: false, reason: `MVU /建筑 中未找到庇护所【${shelterName}】` };
+    }
+    if (attrKey === 'repair' && (Number(sh.condition) || 0) >= 100) {
+        return { ok: false, reason: `【${shelterName}】当前完整度已达 100%，无需修缮` };
+    }
+    if (sysState.points < spec.cost) {
+        return { ok: false, reason: `通用点不足（${spec.label}需 ${spec.cost} 点，当前 ${sysState.points}）` };
+    }
+
+    sysState.points -= spec.cost;
+    sysState.totalPointsSpent = (Number(sysState.totalPointsSpent) || 0) + spec.cost;
+
+    if (attrKey === 'capacity') {
+        sh.capacity = (Number(sh.capacity) || 0) + 2;
+    } else if (attrKey === 'repair') {
+        sh.condition = 100;
+        sh.status = '完好';
+    } else if (attrKey === 'power') {
+        sh.power = bumpUpgradeTierText(sh.power, '高能独立供电核心', '供电功率与储能冗余大幅提升');
+    } else if (attrKey === 'water') {
+        sh.water = bumpUpgradeTierText(sh.water, '闭环多级净水站', '日产净水量与滤毒精度提升');
+    } else if (attrKey === 'defense') {
+        sh.defense = bumpUpgradeTierText(sh.defense, '复合装甲墙与自动警戒哨', '抗冲击与周界防线全面加固');
+    } else if (attrKey === 'facilities') {
+        sh.facilities = bumpUpgradeTierText(sh.facilities, '模块化生活与工作台单元', '新增精密休整与后勤保障模块');
+    }
+
+    const msg = `消耗 ${spec.cost} 通用点，完成庇护所【${shelterName}】${spec.label}！`;
+    addLog(sysState, 'system', msg);
+    pushPendingAction(sysState, `宿主消耗 ${spec.cost} 通用点强化了庇护所【${shelterName}】的【${spec.label}】`);
+    return { ok: true, cost: spec.cost, message: msg };
+}
+
+export function upgradeMvuCampBuilding(statData, sysState, buildingName, mode = 'level') {
+    if (!isJmzqStatData(statData)) return { ok: false, reason: '当前对话未检测到《缄默之秋3.5》MVU 数据' };
+    const b = statData['营地']?.['建筑']?.[buildingName];
+    if (!b || typeof b !== 'object') {
+        return { ok: false, reason: `MVU /营地/建筑 中未找到设施【${buildingName}】` };
+    }
+
+    if (mode === 'repair') {
+        const cost = 80;
+        if ((Number(b.condition) || 0) >= 100) {
+            return { ok: false, reason: `营地建筑【${buildingName}】完整度已达 100%，无需修缮` };
+        }
+        if (sysState.points < cost) {
+            return { ok: false, reason: `通用点不足（修缮需 ${cost} 点，当前 ${sysState.points}）` };
+        }
+        sysState.points -= cost;
+        sysState.totalPointsSpent = (Number(sysState.totalPointsSpent) || 0) + cost;
+        b.condition = 100;
+        b.status = '完好';
+        const msg = `消耗 ${cost} 通用点，已将营地建筑【${buildingName}】全面修缮至 100% 完好！`;
+        addLog(sysState, 'system', msg);
+        pushPendingAction(sysState, `宿主消耗 ${cost} 通用点修缮了营地建筑【${buildingName}】`);
+        return { ok: true, cost, message: msg };
+    }
+
+    const curLv = Math.max(1, Math.floor(Number(b['等级']) || 1));
+    if (curLv >= 5) {
+        return { ok: false, reason: `营地建筑【${buildingName}】已达最高等级 Lv.5` };
+    }
+    const cost = curLv * 150;
+    if (sysState.points < cost) {
+        return { ok: false, reason: `通用点不足（升至 Lv.${curLv + 1} 需 ${cost} 点，当前 ${sysState.points}）` };
+    }
+
+    sysState.points -= cost;
+    sysState.totalPointsSpent = (Number(sysState.totalPointsSpent) || 0) + cost;
+    const newLv = curLv + 1;
+    b['等级'] = newLv;
+    b['效果'] = bumpUpgradeTierText(b['效果'], `${b['类型'] || '核心'}功能强化`, `效能全面跃升至 Lv.${newLv}`);
+    if (b['类型'] === '居住' && statData['营地']?.['经营']) {
+        statData['营地']['经营']['床位'] = (Number(statData['营地']['经营']['床位']) || 0) + 4;
+    }
+
+    const msg = `消耗 ${cost} 通用点，营地建筑【${buildingName}】升级至 Lv.${newLv}！`;
+    addLog(sysState, 'system', msg);
+    pushPendingAction(sysState, `宿主消耗 ${cost} 通用点将营地建筑【${buildingName}】升级至 Lv.${newLv}`);
+    return { ok: true, cost, newLevel: newLv, message: msg };
+}
+
+export function applyMvuBuildingFacility(statData, sysState, facilitySpec, { targetKind = 'shelter', targetName = '', mode = 'append' } = {}) {
+    if (!isJmzqStatData(statData)) return { ok: false, reason: '当前对话未检测到《缄默之秋3.5》MVU 数据' };
+    if (!facilitySpec || typeof facilitySpec !== 'object' || !facilitySpec.name) {
+        return { ok: false, reason: '无效的建筑设施配置' };
+    }
+    const price = Math.max(10, Math.floor(Number(facilitySpec.price) || 100));
+    if (sysState.points < price) {
+        return { ok: false, reason: `通用点不足（部署需 ${price} 点，当前 ${sysState.points}）` };
+    }
+
+    if (targetKind === 'shelter') {
+        const sh = statData['建筑']?.[targetName];
+        if (!sh || typeof sh !== 'object') {
+            return { ok: false, reason: `请先在 MVU /建筑 中拥有或选择目标庇护所` };
+        }
+        sysState.points -= price;
+        sysState.totalPointsSpent = (Number(sysState.totalPointsSpent) || 0) + price;
+
+        const field = ['power', 'water', 'defense', 'facilities'].includes(facilitySpec.slotField)
+            ? facilitySpec.slotField
+            : 'facilities';
+        const entryText = `${facilitySpec.name}（${facilitySpec.effect || facilitySpec.desc || '系统部署设施'}）`;
+        const curText = String(sh[field] || '').trim();
+        if (mode === 'replace' || !curText || /^无稳定/.test(curText)) {
+            sh[field] = entryText;
+        } else {
+            sh[field] = `${curText}；${entryText}`;
+        }
+        const capBonus = Math.max(0, Math.floor(Number(facilitySpec.capacityBonus) || 0));
+        if (capBonus > 0) {
+            sh.capacity = (Number(sh.capacity) || 0) + capBonus;
+        }
+        const actionVerb = mode === 'replace' ? '替换' : '加装部署';
+        const msg = `消耗 ${price} 通用点，已为庇护所【${targetName}】${actionVerb}设施【${facilitySpec.name}】！`;
+        addLog(sysState, 'system', msg);
+        pushPendingAction(sysState, `宿主消耗 ${price} 通用点为庇护所【${targetName}】${actionVerb}了【${facilitySpec.name}】（${facilitySpec.effect || facilitySpec.desc}）`);
+        return { ok: true, cost: price, message: msg };
+    }
+
+    // targetKind === 'camp'
+    statData['营地'] = statData['营地'] && typeof statData['营地'] === 'object' ? statData['营地'] : {};
+    statData['营地']['建筑'] = statData['营地']['建筑'] && typeof statData['营地']['建筑'] === 'object' ? statData['营地']['建筑'] : {};
+    const campBuildings = statData['营地']['建筑'];
+
+    if (mode === 'replace' && targetName && campBuildings[targetName]) {
+        delete campBuildings[targetName];
+    }
+
+    sysState.points -= price;
+    sysState.totalPointsSpent = (Number(sysState.totalPointsSpent) || 0) + price;
+
+    const validType = MVU_CAMP_BUILDING_TYPES.includes(facilitySpec.campType) ? facilitySpec.campType : '其他';
+    let finalName = String(facilitySpec.name).trim();
+    if (campBuildings[finalName]) {
+        let seq = 2;
+        while (campBuildings[`${finalName} (${seq})`]) seq++;
+        finalName = `${finalName} (${seq})`;
+    }
+    campBuildings[finalName] = {
+        类型: validType,
+        等级: clamp(Math.floor(Number(facilitySpec.level) || 1), 1, 5),
+        效果: String(facilitySpec.effect || facilitySpec.desc || '系统部署营地设施').trim(),
+        condition: 100,
+        status: '完好',
+        desc: String(facilitySpec.desc || facilitySpec.effect || '').trim(),
+    };
+    const capBonus = Math.max(0, Math.floor(Number(facilitySpec.capacityBonus) || 0));
+    if (validType === '居住' && capBonus > 0 && statData['营地']['经营']) {
+        statData['营地']['经营']['床位'] = (Number(statData['营地']['经营']['床位']) || 0) + capBonus;
+    }
+
+    const actionVerb = mode === 'replace' && targetName ? `替换【${targetName}】为` : '部署';
+    const msg = `消耗 ${price} 通用点，已在营地${actionVerb}设施【${finalName}】（${validType} Lv.${campBuildings[finalName]['等级']}）！`;
+    addLog(sysState, 'system', msg);
+    pushPendingAction(sysState, `宿主消耗 ${price} 通用点在营地${actionVerb}了【${finalName}】（${campBuildings[finalName]['效果']}）`);
+    return { ok: true, cost: price, buildingName: finalName, message: msg };
 }
 
 // ==================== 系统背包转移至终端装备栏 / 背包栏 ====================

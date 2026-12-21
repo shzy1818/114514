@@ -826,6 +826,7 @@ function buildWorldbookMvuSection(worldbookRules) {
         '注意：`单体(友方)` 本身已包含自身，严禁把 `自身` 与 `单体(友方)` 并列或用 `/` 拼接！若装备同时覆盖多个身体部位（如全身动力甲/防化服/连体护甲/全覆式头盔），`slot` 填主部位并在 `tags` 中加 `"覆盖部位: 部位1/部位2/..."`。凡爆炸/范围类武器（如榴弹发射器、火箭筒、迫击炮、火炮、喷火器或伤害类型含爆炸的武器），本体 `tags` 必须自带范围目标标签（如 `"范围: 近距(2)+圆(敌方)"` 或 `"范围: 近距(3)+圆(敌方)"`），避免普通攻击被识别为单体。',
         '【技能/异能商品量化铁律】：凡 `category` 为 `主动技能` / `被动技能` / `异能血统` 时，严禁只写纯文学空话！`desc` 与 `mvuSpec.effects` 必须包含具体可执行的量化机制数值（如命中/闪避/意志检定 `+X`、部位瞄准/豁免 DC `-X`、SAN/HP 伤害减免 `X%`、移动/掩体惩罚减半等）；其中被动技能 `mvuSpec` 须设 `skillType:"被动"`、`cost:""`、`tags:["关联属性: S|P|E|C|I|A|L","常驻被动"]`。其中「异能血统」的 `desc` 必须直接写明核心能力机制、具体量化效果与触发/消耗条件（严禁只写背景故事），并在 `mvuSpec.effects` 中给出完整招式或常驻效果。',
         '【制造图纸 mvuSpec 铁律】：凡 `category` 为 `制造图纸` 时，其 `mvuSpec` 必须填写**成品本身**的完整标准字段（`category` 为成品的合法九分类，`slot, weight, emoji, tags, effects, ammo_caliber, ammo_max`），并附带 `arcMaterials:[{"材料":"19类概念材料之一","KG":数字}]`（仅限：土壤,石材,木材,普通金属,贵金属,特种金属,纤维,布料,皮革,玻璃,橡胶,塑料,燃料,化学品,火药,电子元件,陶瓷,生物质,水）。另须填写 `targetDesc`：成品本身的外观与效果介绍；`desc` 只写图纸本身。',
+        '【建筑设施铁律】：凡 `category` 为 `建筑设施` 时，购买后以**投放信标**形态进入背包，必须额外附带 `buildingSpec` 对象：`{"buildingName":"建筑名","buildingType":"固定住宅|地下设施|工业据点|军事设施|临时据点|水上据点|其他","capacity":可居住人数,"power":"供能方案","water":"供水方案","defense":"防御设施与强度","facilities":"核心功能设施","siteRequirement":"选址要求（面积/地形/环境）","desc":"建筑结构与功能详述"}`。',
         SCIFI_FANTASY_STAT_SCALE_RULE,
     ].join('\n');
 }
@@ -857,7 +858,8 @@ export function buildShopGenMessages(state, recentMessages, searchParams = {}, e
             '注意：`单体(友方)` 本身已包含自身，严禁把 `自身` 与 `单体(友方)` 并列或用 `/` 拼接！若装备同时覆盖多个身体部位（如全身动力甲/防化服/连体护甲/全覆式头盔），`slot` 填主部位并在 `tags` 中加 `"覆盖部位: 部位1/部位2/..."`。凡爆炸/范围类武器（如榴弹发射器、火箭筒、迫击炮、火炮、喷火器或伤害类型含爆炸的武器），本体 `tags` 必须自带范围目标标签（如 `"范围: 近距(2)+圆(敌方)"` 或 `"范围: 近距(3)+圆(敌方)"`），避免普通攻击被识别为单体。',
             '【技能/异能商品量化铁律】：凡 `category` 为 `主动技能` / `被动技能` / `异能血统` 时，严禁只写纯文学空话！`desc` 与 `mvuSpec.effects` 必须包含具体可执行的量化机制数值（如命中/闪避/意志检定 `+X`、部位瞄准/豁免 DC `-X`、SAN/HP 伤害减免 `X%`、移动/掩体惩罚减半等）；其中被动技能 `mvuSpec` 须设 `skillType:"被动"`、`cost:""`、`tags:["关联属性: S|P|E|C|I|A|L","常驻被动"]`。其中「异能血统」的 `desc` 必须直接写明核心能力机制、具体量化效果与触发/消耗条件（严禁只写背景故事），并在 `mvuSpec.effects` 中给出完整招式或常驻效果。',
             '【制造图纸 mvuSpec 铁律】：凡 `category` 为 `制造图纸` 时，其 `mvuSpec` 必须填写**成品本身**的完整标准字段（`category` 为成品的合法九分类，`slot, weight, emoji, tags, effects, ammo_caliber, ammo_max`），并附带 `arcMaterials:[{"材料":"19类概念材料之一","KG":数字}]`（仅限：土壤,石材,木材,普通金属,贵金属,特种金属,纤维,布料,皮革,玻璃,橡胶,塑料,燃料,化学品,火药,电子元件,陶瓷,生物质,水）。另须填写 `targetDesc`：成品本身的外观与效果介绍；`desc` 只写图纸本身。',
-            SCIFI_FANTASY_STAT_SCALE_RULE,
+            '【建筑设施铁律】：凡 `category` 为 `建筑设施` 时，购买后以**投放信标**形态进入背包，必须额外附带 `buildingSpec` 对象：`{"buildingName":"建筑名","buildingType":"固定住宅|地下设施|工业据点|军事设施|临时据点|水上据点|其他","capacity":可居住人数,"power":"供能方案","water":"供水方案","defense":"防御设施与强度","facilities":"核心功能设施","siteRequirement":"选址要求（面积/地形/环境）","desc":"建筑结构与功能详述"}`。',
+        SCIFI_FANTASY_STAT_SCALE_RULE,
         ].join('\n')
         : '';
 
@@ -905,7 +907,8 @@ export function buildGachaForgeMessages(state, slots = [], { themeLabel = '诸�
             '请在每个奖品 JSON 中附带 `mvuSpec`（`category, slot, weight, emoji, tags, effects, ammo_caliber, ammo_max`），严格对齐主卡词条规范；注意 `单体(友方)` 已包含自身，禁止与 `自身` 并列或用 `/` 拼接。若装备同时覆盖多个身体部位（如全身动力甲/防化服/连体护甲/全覆式头盔），`slot` 填主部位并在 `tags` 中加 `"覆盖部位: 部位1/部位2/..."`。',
             '若奖品为「主动技能 / 被动技能 / 异能血统」，严禁只写空洞文学描述！`desc` 与 `mvuSpec.effects` 必须写明具体量化数值（命中/意志/闪避 `+X`、DC `-X`、SAN/HP 减免 `X%` 等），被动技能须填 `skillType:"被动"`、`cost:""`、`tags:["关联属性: X","常驻被动"]`。其中「异能血统」的 `desc` 必须直接写明核心能力机制、具体量化效果与触发/消耗条件（严禁只写背景故事），并在 `mvuSpec.effects` 中给出完整招式或常驻效果。',
             '若奖品为「制造图纸」，`mvuSpec` 须直接填写**成品本身**的完整规格，并附带 `arcMaterials:[{"材料":"19类概念材料之一","KG":数字}]`。另须填写 `targetDesc`：成品本身的外观与效果介绍；`desc` 只写图纸本身。',
-            SCIFI_FANTASY_STAT_SCALE_RULE,
+            '【建筑设施铁律】：凡 `category` 为 `建筑设施` 时，购买后以**投放信标**形态进入背包，必须额外附带 `buildingSpec` 对象：`{"buildingName":"建筑名","buildingType":"固定住宅|地下设施|工业据点|军事设施|临时据点|水上据点|其他","capacity":可居住人数,"power":"供能方案","water":"供水方案","defense":"防御设施与强度","facilities":"核心功能设施","siteRequirement":"选址要求（面积/地形/环境）","desc":"建筑结构与功能详述"}`。',
+        SCIFI_FANTASY_STAT_SCALE_RULE,
         ].join('\n')
         : '';
 
@@ -941,6 +944,62 @@ export function buildGachaForgeMessages(state, slots = [], { themeLabel = '诸�
         { role: 'system', content: sysPrompt },
         { role: 'user', content: userContent },
     ];
+}
+
+export function buildBuildingFacilityGenMessages(state, recentMessages, { query = '', targetLabel = '', targetKind = 'shelter' } = {}, extraPrompt = '', mvuDigest = null) {
+    const sysPrompt = [
+        '你是「万界至高系统·据点工程锻造终端」。',
+        '请根据宿主输入的需求设施关键词与目标据点（个人庇护所或营地）现状，实时生成 3~4 个不同档次（精良 / 稀有 / 史诗 / 传说）的建筑设施或升级模块选项。',
+        '兼顾写实末世与科幻/魔幻超凡设施（如净水矩阵、聚变堆、自动近防炮塔、无菌医疗舱、纳米工坊、防护结界等）。',
+        '【物价锚点】：精良(120~260点) | 稀有(280~700点) | 史诗(750~2000点) | 传说(2200~5500点)。',
+        '【输出格式铁律】：严格仅输出一个纯 JSON 数组（不要任何解释文字），每个元素格式如下：',
+        '{"name":"设施名称","rarity":"精良/稀有/史诗/传说","price":数字,"slotField":"power|water|defense|facilities","campType":"居住|防御|生产|仓储|医疗|训练|研究|其他","level":1~5,"capacityBonus":0,"effect":"简明量化实用效果（如日供水/发电功率/防御火力/医疗加成等）","desc":"设施结构、外观与运作原理描述"}',
+        extraPrompt ? `【用户补充要求】：${extraPrompt}` : '',
+    ].filter(Boolean).join('\n');
+
+    const userContent = [
+        buildSystemPromptText(state, { mvuLinked: Boolean(mvuDigest) }),
+        formatMvuDigestBlock(mvuDigest),
+        '',
+        '=== 最近剧情 ===',
+        formatRecentContext(recentMessages, 3),
+        '',
+        `目标类型: ${targetKind === 'camp' ? '营地建筑 (/营地/建筑)' : '个人庇护所 (/建筑)'}`,
+        targetLabel ? `当前选定目标: ${targetLabel}` : '',
+        `宿主需求设施: ${query || '（未指定关键词，请推荐 3~4 种高性价比的供能/净水/防御/医疗核心设施）'}`,
+    ].filter(Boolean).join('\n');
+
+    return [
+        { role: 'system', content: sysPrompt },
+        { role: 'user', content: userContent },
+    ];
+}
+
+export function parseBuildingFacilityGenJson(rawText) {
+    const arr = parseSubApiItemsPayload(rawText);
+    const validSlots = new Set(['power', 'water', 'defense', 'facilities']);
+    const validCampTypes = new Set(['居住', '防御', '生产', '仓储', '医疗', '训练', '研究', '其他']);
+    const rarityFloor = { '普通': 60, '精良': 120, '稀有': 280, '史诗': 750, '传说': 2200, '神话': 6500 };
+    return arr
+        .filter((x) => x && typeof x === 'object' && String(x.name || '').trim())
+        .map((x, idx) => {
+            const rarity = ['普通', '精良', '稀有', '史诗', '传说', '神话'].includes(String(x.rarity || '').trim())
+                ? String(x.rarity).trim()
+                : '稀有';
+            const floor = rarityFloor[rarity] || 200;
+            return {
+                id: `fac_${Date.now().toString(36)}_${idx}`,
+                name: String(x.name).trim(),
+                rarity,
+                price: Math.max(floor, Math.floor(Number(x.price) || floor)),
+                slotField: validSlots.has(x.slotField) ? x.slotField : 'facilities',
+                campType: validCampTypes.has(x.campType) ? x.campType : '其他',
+                level: Math.max(1, Math.min(5, Math.floor(Number(x.level) || 1))),
+                capacityBonus: Math.max(0, Math.floor(Number(x.capacityBonus) || 0)),
+                effect: String(x.effect || '').trim() || '强化据点综合运作与生存保障能力',
+                desc: String(x.desc || '').trim() || '由万界系统工程终端生成的模块化据点设施。',
+            };
+        });
 }
 
 export function parseSubApiItemsPayload(text) {

@@ -29,6 +29,7 @@ export const ITEM_CATEGORIES = [
     '装备配件',
     '义体改造',
     '载具机甲',
+    '建筑设施',
     '制造图纸',
     '材料奇物',
     '主动技能',
@@ -710,6 +711,7 @@ export function normalizeCategory(rawCat) {
     if (s.includes('配件') || s.includes('挂件') || s.includes('模组') || s.includes('瞄具') || s.includes('弹匣')) return '装备配件';
     if (s.includes('材料') || s.includes('奇物') || s.includes('晶核') || s.includes('矿石') || s.includes('素材')) return '材料奇物';
     if (s.includes('从者') || s.includes('构装') || s.includes('傀儡') || s.includes('宠物') || s.includes('无人机') || s.includes('召唤')) return '从者构装';
+    if (s.includes('建筑') || s.includes('据点') || s.includes('庇护所') || s.includes('哨所') || s.includes('堡垒') || s.includes('地堡') || s.includes('工坊') || s.includes('信标')) return '建筑设施';
     if (s.includes('被动')) return '被动技能';
     if (s.includes('主动') || s.includes('战技') || s.includes('功法') || s.includes('秘籍')) return '主动技能';
     if (s.includes('异能') || s.includes('血统') || s.includes('天赋') || s.includes('神格')) return '异能血统';
@@ -826,6 +828,42 @@ export function deriveBlueprintTargetDesc(targetName, desc, mvuSpec, targetDesc)
     return `${targetName}：依照系统图纸精确制造的成品。`;
 }
 
+export function normalizeBuildingSpec(rawSpec, fallbackName = '', fallbackDesc = '') {
+    const raw = rawSpec && typeof rawSpec === 'object' ? rawSpec : {};
+    const baseName = String(raw.buildingName || raw.name || fallbackName || '未命名建筑')
+        .replace(/^【?投放信标】?\s*/g, '')
+        .replace(/(?:投放)?信标$/g, '')
+        .trim() || '未命名建筑';
+    return {
+        buildingName: baseName,
+        buildingType: String(raw.buildingType || raw.type || '临时据点').trim(),
+        capacity: Math.max(0, Math.floor(Number(raw.capacity) || 4)),
+        power: String(raw.power || '自带独立微核/太阳能供能').trim(),
+        water: String(raw.water || '内置循环净水系统').trim(),
+        defense: String(raw.defense || '加固装甲外墙与警戒传感器').trim(),
+        facilities: String(raw.facilities || '基础休整、工作台与物资仓储单元').trim(),
+        siteRequirement: String(raw.siteRequirement || '需在相对开阔且地基稳固的户外或大型室内空间展开').trim(),
+        desc: String(raw.desc || fallbackDesc || '由空间投放信标展开的模块化建筑设施。').trim(),
+    };
+}
+
+function toBuildingBeaconSpec(itemSpec) {
+    const spec = normalizeBuildingSpec(itemSpec.buildingSpec, itemSpec.name, itemSpec.desc);
+    const rawName = String(itemSpec.name || spec.buildingName).trim();
+    const beaconName = rawName.startsWith('【投放信标】') || rawName.endsWith('信标')
+        ? rawName
+        : `【投放信标】${spec.buildingName}`;
+    return {
+        ...itemSpec,
+        name: beaconName,
+        category: '建筑设施',
+        type: '投放信标',
+        buildingSpec: spec,
+        desc: `空间折叠建筑信标（可展开【${spec.buildingName}】 · ${spec.buildingType} · 容量${spec.capacity}人）。选址要求：${spec.siteRequirement}`,
+        effect: { kind: 'deployBuilding', buildingName: spec.buildingName },
+    };
+}
+
 export function normalizeGeneratedItem(raw, { enforcePriceFloor = true, lockRarity = null, lockCategory = null } = {}) {
     const rarity = lockRarity ? normalizeRarity(lockRarity) : normalizeRarity(raw?.rarity || '精良');
     const category = lockCategory ? normalizeCategory(lockCategory) : normalizeCategory(raw?.category || raw?.type || '武器防具');
@@ -895,6 +933,10 @@ export function normalizeGeneratedItem(raw, { enforcePriceFloor = true, lockRari
     } else if (category === '材料奇物') {
         type = '材料奇物';
         effect = { kind: 'narrative', summary: `激发奇物/材料【${name}】的能量，亦可留作图纸制造折价材料` };
+    } else if (category === '建筑设施') {
+        type = '投放信标';
+        const bSpec = normalizeBuildingSpec(raw?.buildingSpec, name, desc);
+        effect = { kind: 'deployBuilding', buildingName: bSpec.buildingName };
     } else {
         type = '消耗品';
         const expAmt = Math.max(0, Number(raw?.exp) || 0);
@@ -915,6 +957,7 @@ export function normalizeGeneratedItem(raw, { enforcePriceFloor = true, lockRari
         pinned: Boolean(raw?.pinned),
         attrBonuses,
         blueprintSpec,
+        buildingSpec: category === '建筑设施' || raw?.buildingSpec ? normalizeBuildingSpec(raw?.buildingSpec, name, desc) : null,
         mvuSpec: normalizeMvuSpec(raw?.mvuSpec),
         effect: raw?.effect && typeof raw.effect === 'object' ? raw.effect : effect,
     };
@@ -924,19 +967,24 @@ export function normalizeGeneratedItem(raw, { enforcePriceFloor = true, lockRari
 
 export function addInventoryItem(state, itemSpec, count = 1) {
     const qty = Math.max(1, Math.floor(Number(count) || 1));
-    const cleanName = String(itemSpec.name || '').trim();
-    if (!cleanName) return null;
+    const rawName = String(itemSpec.name || '').trim();
+    if (!rawName) return null;
 
     const category = normalizeCategory(itemSpec.category || itemSpec.type || '基础补给');
-    const isEquippable = EQUIPPABLE_CATEGORIES.includes(category) || itemSpec.type === '装备' || itemSpec.effect?.kind === 'equip';
+    const finalSpec = category === '建筑设施' ? toBuildingBeaconSpec(itemSpec) : itemSpec;
+    const cleanName = String(finalSpec.name || rawName).trim();
+    const isEquippable = EQUIPPABLE_CATEGORIES.includes(category) || finalSpec.type === '装备' || finalSpec.effect?.kind === 'equip';
 
     const existing = state.inventory.find(
         (it) => it.name === cleanName && !it.equipped && !isEquippable,
     );
     if (existing) {
         existing.count += qty;
-        if (!existing.mvuSpec && itemSpec.mvuSpec) {
-            existing.mvuSpec = normalizeMvuSpec(itemSpec.mvuSpec);
+        if (!existing.mvuSpec && finalSpec.mvuSpec) {
+            existing.mvuSpec = normalizeMvuSpec(finalSpec.mvuSpec);
+        }
+        if (!existing.buildingSpec && finalSpec.buildingSpec) {
+            existing.buildingSpec = deepClone(finalSpec.buildingSpec);
         }
         return existing;
     }
@@ -945,25 +993,26 @@ export function addInventoryItem(state, itemSpec, count = 1) {
         id: uid('item'),
         name: cleanName,
         category,
-        type: itemSpec.type || category,
-        rarity: normalizeRarity(itemSpec.rarity || '普通'),
+        type: finalSpec.type || category,
+        rarity: normalizeRarity(finalSpec.rarity || '普通'),
         count: qty,
         equipped: false,
-        desc: itemSpec.desc || '系统收录的特殊物品。',
-        attrBonuses: itemSpec.attrBonuses ? deepClone(itemSpec.attrBonuses) : {},
-        blueprintSpec: itemSpec.blueprintSpec ? deepClone(itemSpec.blueprintSpec) : null,
-        mvuSpec: normalizeMvuSpec(itemSpec.mvuSpec),
-        ...(itemSpec.targetName ? { targetName: String(itemSpec.targetName).trim() } : {}),
-        ...(itemSpec.targetCategory ? { targetCategory: String(itemSpec.targetCategory).trim() } : {}),
-        ...(itemSpec.targetDesc ? { targetDesc: String(itemSpec.targetDesc).trim() } : {}),
-        ...(itemSpec.craftCost ? { craftCost: Number(itemSpec.craftCost) || 0 } : {}),
-        effect: itemSpec.effect ? deepClone(itemSpec.effect) : { kind: 'narrative', summary: `使用了【${cleanName}】` },
+        desc: finalSpec.desc || '系统收录的特殊物品。',
+        attrBonuses: finalSpec.attrBonuses ? deepClone(finalSpec.attrBonuses) : {},
+        blueprintSpec: finalSpec.blueprintSpec ? deepClone(finalSpec.blueprintSpec) : null,
+        buildingSpec: finalSpec.buildingSpec ? deepClone(finalSpec.buildingSpec) : null,
+        mvuSpec: normalizeMvuSpec(finalSpec.mvuSpec),
+        ...(finalSpec.targetName ? { targetName: String(finalSpec.targetName).trim() } : {}),
+        ...(finalSpec.targetCategory ? { targetCategory: String(finalSpec.targetCategory).trim() } : {}),
+        ...(finalSpec.targetDesc ? { targetDesc: String(finalSpec.targetDesc).trim() } : {}),
+        ...(finalSpec.craftCost ? { craftCost: Number(finalSpec.craftCost) || 0 } : {}),
+        effect: finalSpec.effect ? deepClone(finalSpec.effect) : { kind: 'narrative', summary: `使用了【${cleanName}】` },
     };
     state.inventory.push(newItem);
     return newItem;
 }
 
-export function useInventoryItem(state, itemId) {
+export function useInventoryItem(state, itemId, { location = '' } = {}) {
     const idx = state.inventory.findIndex((it) => it.id === itemId);
     if (idx === -1) return { ok: false, reason: '背包中不存在该物品' };
     const item = state.inventory[idx];
@@ -1030,6 +1079,11 @@ export function useInventoryItem(state, itemId) {
             mvuSpec: item.mvuSpec || null,
         });
         msg = res.message;
+    } else if (eff.kind === 'deployBuilding' || item.category === '建筑设施') {
+        const bSpec = normalizeBuildingSpec(item.buildingSpec, item.name, item.desc);
+        const deployLoc = String(location || '').trim() || '当前选定地点';
+        msg = `已在【${deployLoc}】激活【${item.name}】，空间展开建筑【${bSpec.buildingName}】（${bSpec.buildingType}）！`;
+        pushPendingAction(state, `宿主在【${deployLoc}】使用【${item.name}】，空间展开了【${bSpec.buildingName}】（${bSpec.buildingType}，可容纳${bSpec.capacity}人）`);
     } else {
         msg = eff.summary || `使用了【${item.name}】！`;
         pushPendingAction(state, eff.summary || `宿主使用了系统道具【${item.name}】`);
@@ -1339,7 +1393,9 @@ export function buyShopItem(state, itemId) {
     registerSupplyFromSystemItem(state, item);
     const qtyNote = grantQty > 1 ? `×${grantQty}` : '';
     const discNote = finalPrice < item.price ? `（称号【${titleEff.title}】${Math.round((1 - titleEff.shopDiscount) * 100) / 10}折，原价${item.price}）` : '';
-    const msg = `花费 ${finalPrice} 通用点${discNote}购买【${item.name}】${qtyNote}，已存入系统背包！`;
+    const msg = item.category === '建筑设施'
+        ? `花费 ${finalPrice} 通用点${discNote}购买【${item.name}】，已以「投放信标」形态存入系统背包（请前往合适地点使用展开）！`
+        : `花费 ${finalPrice} 通用点${discNote}购买【${item.name}】${qtyNote}，已存入系统背包！`;
     addLog(state, 'shop', msg);
     pushPendingAction(state, `宿主在系统商城购买了【${item.name}】（花费 ${finalPrice} 通用点）`);
     const unlocked = checkAutoAchievements(state);
