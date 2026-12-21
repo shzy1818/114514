@@ -1978,7 +1978,7 @@ async function handleModalClick(e) {
                 showToast(`技能推演失败（已保护经验未扣除）：${res.error}`, '【副API错误】');
                 break;
             }
-            const cands = parseSubApiSkillCandidatesPayload(res.text);
+            const cands = parseSubApiSkillCandidatesPayload(res.text, skillGenCat);
             if (!cands || cands.length === 0) {
                 skillDeduceStatus = { ok: false, message: '副API未返回有效的候选技能列表（未扣除经验），请重试。' };
                 showToast('副API未返回有效的技能推演数据（已保护经验未扣除），请重试。', '【解析提示】');
