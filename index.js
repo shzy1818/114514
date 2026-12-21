@@ -1077,11 +1077,18 @@ function renderBuildingTab(state) {
     const camp = mvuDigest.camp || { established: false, name: '', location: '', morale: 50, beds: 0, buildings: [] };
     const campBuildings = camp.buildings || [];
 
-    const targetOptions = [
-        ...shelters.map((sh) => ({ value: `shelter::${sh.name}`, label: `🏠 庇护所：${sh.name} (${sh.type})` })),
-        ...campBuildings.map((b) => ({ value: `camp_replace::${b.name}`, label: `⛺ 营地建筑：${b.name} (${b.type} Lv.${b.level})` })),
-        { value: 'camp_new::', label: `⛺ 营地新建独立建筑${camp.name ? `（${camp.name}）` : ''}` },
-    ];
+    const campNewOpt = { value: 'camp_new::', label: `⛺ 营地新建独立建筑${camp.name ? `（${camp.name}）` : ''}` };
+    const targetOptions = camp.established
+        ? [
+            campNewOpt,
+            ...campBuildings.map((b) => ({ value: `camp_replace::${b.name}`, label: `⛺ 营地建筑：${b.name} (${b.type} Lv.${b.level})` })),
+            ...shelters.map((sh) => ({ value: `shelter::${sh.name}`, label: `🏠 庇护所：${sh.name} (${sh.type})` })),
+        ]
+        : [
+            ...shelters.map((sh) => ({ value: `shelter::${sh.name}`, label: `🏠 庇护所：${sh.name} (${sh.type})` })),
+            ...campBuildings.map((b) => ({ value: `camp_replace::${b.name}`, label: `⛺ 营地建筑：${b.name} (${b.type} Lv.${b.level})` })),
+            campNewOpt,
+        ];
     if (!buildingTargetValue || !targetOptions.some((o) => o.value === buildingTargetValue)) {
         buildingTargetValue = targetOptions[0]?.value || 'camp_new::';
     }

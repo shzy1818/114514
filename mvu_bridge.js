@@ -2885,10 +2885,36 @@ export function applyMvuBuildingFacility(statData, sysState, facilitySpec, { tar
         if (capBonus > 0) {
             sh.capacity = (Number(sh.capacity) || 0) + capBonus;
         }
+        let syncedCampNote = '';
+        if (statData['营地']?.['已建立'] && statData['营地']['名称'] === targetName) {
+            statData['营地']['建筑'] = statData['营地']['建筑'] && typeof statData['营地']['建筑'] === 'object' ? statData['营地']['建筑'] : {};
+            const campBuildings = statData['营地']['建筑'];
+            const validType = MVU_CAMP_BUILDING_TYPES.includes(facilitySpec.campType)
+                ? facilitySpec.campType
+                : (field === 'defense' ? '防御' : (field === 'power' || field === 'water' ? '生产' : '其他'));
+            let campBldName = String(facilitySpec.name).trim();
+            if (campBuildings[campBldName]) {
+                let seq = 2;
+                while (campBuildings[`${campBldName} (${seq})`]) seq++;
+                campBldName = `${campBldName} (${seq})`;
+            }
+            campBuildings[campBldName] = {
+                类型: validType,
+                等级: clamp(Math.floor(Number(facilitySpec.level) || 1), 1, 5),
+                效果: String(facilitySpec.effect || facilitySpec.desc || '系统部署营地设施').trim(),
+                condition: 100,
+                status: '完好',
+                desc: String(facilitySpec.desc || facilitySpec.effect || '').trim(),
+            };
+            if (validType === '居住' && capBonus > 0 && statData['营地']['经营']) {
+                statData['营地']['经营']['床位'] = (Number(statData['营地']['经营']['床位']) || 0) + capBonus;
+            }
+            syncedCampNote = `（已同步建入 /营地/建筑）`;
+        }
         const actionVerb = mode === 'replace' ? '替换' : '加装部署';
-        const msg = `消耗 ${price} 通用点，已为庇护所【${targetName}】${actionVerb}设施【${facilitySpec.name}】！`;
+        const msg = `消耗 ${price} 通用点，已为庇护所【${targetName}】${actionVerb}设施【${facilitySpec.name}】${syncedCampNote}！`;
         addLog(sysState, 'system', msg);
-        pushPendingAction(sysState, `宿主消耗 ${price} 通用点为庇护所【${targetName}】${actionVerb}了【${facilitySpec.name}】（${facilitySpec.effect || facilitySpec.desc}）`);
+        pushPendingAction(sysState, `宿主消耗 ${price} 通用点为庇护所【${targetName}】${actionVerb}了【${facilitySpec.name}】（${facilitySpec.effect || facilitySpec.desc}）${syncedCampNote}`);
         return { ok: true, cost: price, message: msg };
     }
 
