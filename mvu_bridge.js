@@ -1570,6 +1570,56 @@ export function scalePassiveEffectText(baseText, sysLv) {
     return text.trim();
 }
 
+function scaleActiveEffectText(baseText, sysLv) {
+    let raw = String(baseText || '')
+        .replace(/\[Lv\.\d+\/10强化:[^\]]*\]\s*/g, '')
+        .trim();
+    const lv = clamp(Math.floor(Number(sysLv) || 1), 1, 10);
+    if (!raw || lv <= 1) return raw;
+
+    const mult = 1 + (lv - 1) * 0.15;
+    const headerMatch = raw.match(/^((?:\s*\[[^\]]+\]\s*)+)([\s\S]*)$/);
+    const header = headerMatch ? headerMatch[1].trim() : '';
+    let body = headerMatch ? headerMatch[2].trim() : raw;
+    if (!body) return raw;
+
+    // 1. Key-value stats: HP=35, 基础防御=12, 护盾=50, etc.
+    body = body.replace(/(HP|生命值?|基础防御|防御|护甲|护盾|攻击力?|威力|伤害)\s*([=＝:：])\s*(\d+)/gi, (_, k, sep, num) => {
+        return `${k}${sep}${Math.max(1, Math.round(Number(num) * mult))}`;
+    });
+
+    // 2. Direct numeric deltas: 造成35点伤害 / 恢复40点HP
+    body = body.replace(/(造成|恢复|回复|吸收|抵挡|附加|额外造成|降低|提升|增加)\s*(\d+)\s*(点?(?:HP|生命值?|体力|STA|精神值?|SAN|护盾|真实伤害|物理伤害|能量伤害|破甲伤害|伤害|防御|攻击))/gi, (_, verb, num, unit) => {
+        return `${verb}${Math.max(1, Math.round(Number(num) * mult))}${unit}`;
+    });
+
+    // 3. Percentages: 50% / 35% / 140%
+    body = body.replace(/(\d+(?:\.\d+)?)%/g, (match, num, offset, str) => {
+        const base = Number(num);
+        if (!Number.isFinite(base) || base <= 0) return match;
+        const prefix = str.slice(Math.max(0, offset - 8), offset);
+        const cap = base > 100 ? 350 : (/减伤|减免|穿透|抗性/.test(prefix) ? 90 : 100);
+        return `${Math.min(cap, Math.round(base * mult))}%`;
+    });
+
+    // 4. Duration rounds: 至多10回合 / 持续2回合 / 维持3回合
+    body = body.replace(/(至多|持续|维持)\s*(\d+)\s*回合/g, (_, kw, num) => {
+        return `${kw}${Math.max(1, Math.round(Number(num) * mult))}回合`;
+    });
+
+    // 5. Small check bonuses: 闪避+4, 命中+2, DC-2
+    const bonusDelta = Math.floor((lv - 1) / 3);
+    if (bonusDelta > 0) {
+        body = body.replace(/(闪避|命中|检定|先手|豁免|DC)\s*([+-])\s*(\d+)(?!\s*%)/g, (_, stat, sign, num) => {
+            const cap = sign === '+' ? 8 : 6;
+            const nextVal = Math.min(cap, Number(num) + bonusDelta);
+            return `${stat}${sign}${nextVal}`;
+        });
+    }
+
+    return header ? `${header} ${body}` : body;
+}
+
 function buildQuantitativePassiveSpec(skill, sysLv) {
     const text = `${skill?.name || ''} ${skill?.desc || ''}`;
     const bonus = clamp(1 + Math.floor(sysLv / 2), 1, 8);
@@ -1668,7 +1718,7 @@ export function materializeSkillToMvu(statData, skill) {
                 text = text.replace(/\[\s*有效距离\s*:[^\]]*\]/, `[有效距离: ${scaledDist}]`);
             }
             text = text.replace(/威力\s*\d+/, `威力${power}`);
-            text = text.replace(/\[Lv\.\d+\/10强化:[^\]]*\]\s*/g, '');
+            text = scaleActiveEffectText(text, sysLv);
             if (upgradeTag) {
                 text = text.includes(`威力${power} · `)
                     ? text.replace(`威力${power} · `, `威力${power} · ${upgradeTag} `)
@@ -1707,11 +1757,19 @@ export function materializeSkillToMvu(statData, skill) {
                 desc: `【系统被动·${skill.rarity || '稀有'} Lv.${sysLv}/10】${scaledDesc}`,
             };
         } else {
-            const baseCost = existing?.cost || spec.cost || '动作: 8体力';
-            const baseTags = Array.isArray(existing?.tags) && existing.tags.length > 0 ? existing.tags : tags;
-            const baseEffects = existing?.effects && Object.keys(existing.effects).length > 0
-                ? existing.effects
-                : (Object.keys(effects).length > 0 ? effects : { [skill.name]: `[消耗: ${baseCost}] ${skill.desc || '系统按主卡规范预生成的招式'}` });
+            const rawExistingSlot = String(existing?.cost || '').match(/^(动作|攻击)\s*[:：]/)?.[1] || '';
+            const rawSpecCost = String(spec.cost || existing?.cost || '动作: 8体力');
+            const baseCost = rawExistingSlot && /^(动作|攻击)\s*[:：]/.test(rawSpecCost)
+                ? rawSpecCost.replace(/^(动作|攻击)\s*[:：]/, `${rawExistingSlot}:`)
+                : rawSpecCost;
+            const baseTags = Array.isArray(tags) && tags.length > 0
+                ? tags
+                : (Array.isArray(existing?.tags) ? existing.tags : []);
+            const baseEffects = Object.keys(effects).length > 0
+                ? effects
+                : (existing?.effects && Object.keys(existing.effects).length > 0
+                    ? existing.effects
+                    : { [skill.name]: `[消耗: ${baseCost}] ${skill.desc || '系统按主卡规范预生成的招式'}` });
             const { finalCost, nextTags, nextEffects } = applyActiveGrowth(baseTags, baseEffects, baseCost);
             statData['技能'][skill.name] = {
                 level: lv,
