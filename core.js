@@ -608,10 +608,9 @@ export function resetAttributes(state) {
 
 export function getSkillUpgradeCost(skill, state = null) {
     if (!skill) return Infinity;
-    const maxLv = skill.maxLevel || 10;
-    if (skill.level >= maxLv) return Infinity;
+    const lv = Math.max(1, Math.floor(Number(skill.level) || 1));
     const meta = RARITY_META[skill.rarity] || RARITY_META['普通'];
-    const base = Math.round((80 * skill.level * meta.mult) / 10) * 10;
+    const base = Math.round((80 * lv * meta.mult) / 10) * 10;
     if (!state) return base;
     const disc = getTitleEffect(state.equippedTitle).skillDiscount || 0;
     return disc > 0 ? Math.max(10, Math.round(base * (1 - disc))) : base;
@@ -620,16 +619,12 @@ export function getSkillUpgradeCost(skill, state = null) {
 export function upgradeSkill(state, skillId) {
     const skill = state.skills.find((s) => s.id === skillId);
     if (!skill) return { ok: false, reason: '未找到该技能/异能' };
-    const maxLv = skill.maxLevel || 10;
-    if (skill.level >= maxLv) {
-        return { ok: false, reason: `【${skill.name}】已达满级 Lv.${maxLv}` };
-    }
     const cost = getSkillUpgradeCost(skill, state);
     if (state.exp < cost) {
         return { ok: false, reason: `通用经验值不足（需要 ${cost}，当前 ${state.exp}）` };
     }
     state.exp -= cost;
-    skill.level += 1;
+    skill.level = Math.max(1, Math.floor(Number(skill.level) || 1)) + 1;
     const catName = SKILL_CATEGORIES[skill.category] || '技能';
     const msg = `消耗 ${cost} 通用经验值，【${catName}：${skill.name}】提升至 Lv.${skill.level}！`;
     addLog(state, 'skill', msg);
@@ -666,20 +661,12 @@ export function learnOrUpgradeSkill(state, { name, category = 'active', rarity =
     const existing = state.skills.find((s) => s.name === cleanName);
 
     if (existing) {
-        const maxLv = existing.maxLevel || 10;
-        if (existing.level < maxLv) {
-            existing.level += 1;
-            const msg = `重复领悟/吸收【${cleanName}】，技能等级直接提升至 Lv.${existing.level}！`;
-            addLog(state, 'skill', msg);
-            pushPendingAction(state, `宿主【${cleanName}】提升至 Lv.${existing.level}`);
-            const unlocked = checkAutoAchievements(state);
-            return { ok: true, mode: 'upgraded', skill: existing, message: msg, unlockedAchievements: unlocked };
-        }
-        const refundExp = 150;
-        state.exp += refundExp;
-        const msg = `【${cleanName}】已达满级，自动转化为 ${refundExp} 通用经验值！`;
+        existing.level = Math.max(1, Math.floor(Number(existing.level) || 1)) + 1;
+        const msg = `重复领悟/吸收【${cleanName}】，技能等级直接提升至 Lv.${existing.level}！`;
         addLog(state, 'skill', msg);
-        return { ok: true, mode: 'refunded', skill: existing, refundExp, message: msg };
+        pushPendingAction(state, `宿主【${cleanName}】提升至 Lv.${existing.level}`);
+        const unlocked = checkAutoAchievements(state);
+        return { ok: true, mode: 'upgraded', skill: existing, message: msg, unlockedAchievements: unlocked };
     }
 
     const newSkill = {
@@ -688,7 +675,6 @@ export function learnOrUpgradeSkill(state, { name, category = 'active', rarity =
         category: normCat,
         rarity: normRarity,
         level: 1,
-        maxLevel: 10,
         desc: desc || `${SKILL_CATEGORIES[normCat]}，随等级提升威力显著增强。`,
         mvuSpec: normalizeMvuSpec(mvuSpec),
     };

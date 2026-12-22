@@ -679,15 +679,14 @@ function renderSkillsTab(state) {
                     ? `<div class="wns-muted">角色卡暂无独立原生技能（下方可直接灌顶基础技能，或由系统技能同步写入）。</div>`
                     : `<div class="wns-grid-2">
                         ${nativeMvuSkills.map((ms) => {
-                            const isMax = ms.level >= 5;
-                            const pct = Math.round((ms.level / 5) * 100);
-                            const canUp = !isMax && state.exp >= ms.upgradeCost;
+                            const pct = Math.min(100, Math.round((ms.level / 5) * 100));
+                            const canUp = state.exp >= ms.upgradeCost;
                             const canUnlockTac = ms.type === '被动' && ms.level >= 2 && !ms.hasDerivedTactical;
                             const effEntries = Object.entries(ms.effects || {}).filter(([k, v]) => !k.startsWith('_') && v);
                             return `
                                 <div class="wns-card" style="background:rgba(15,23,42,0.72);border-color:${ms.type === '主动' ? 'rgba(251,191,36,0.45)' : 'rgba(56,189,248,0.35)'};">
                                     <div class="wns-card-header">
-                                        <span class="wns-card-title">${escapeHtml(ms.name)} <span style="color:var(--wns-cyan)">Lv.${ms.level}/5</span></span>
+                                        <span class="wns-card-title">${escapeHtml(ms.name)} <span style="color:var(--wns-cyan)">Lv.${ms.level}</span></span>
                                         <span class="wns-skill-rank-badge ${ms.type === '主动' ? 'active' : ''}">${escapeHtml(ms.rank)} · ${escapeHtml(ms.category)}(${escapeHtml(ms.type)})</span>
                                     </div>
                                     <div class="wns-progress-wrap" style="height:6px;margin:2px 0 6px;"><div class="wns-progress-bar" style="width:${pct}%"></div></div>
@@ -696,11 +695,11 @@ function renderSkillsTab(state) {
                                     ${effEntries.map(([k, v]) => `<div class="wns-muted" style="color:#bae6fd;"><b>[${escapeHtml(k)}]</b> ${escapeHtml(String(v))}</div>`).join('')}
                                     <div class="wns-muted">${escapeHtml(ms.desc || '角色卡原生技能。')}</div>
                                     <div class="wns-card-header" style="margin-top:auto;padding-top:4px;">
-                                        <span class="wns-muted">${isMax ? '已臻至大师圆满' : `升级需 ${ms.upgradeCost} 经验`}</span>
+                                        <span class="wns-muted">升级需 ${ms.upgradeCost} 经验</span>
                                         <div style="display:flex;gap:6px;flex-wrap:wrap;">
                                             ${canUnlockTac ? `<button class="wns-btn" data-action="mvu-unlock-tactical" data-name="${escapeHtml(ms.name)}" ${state.exp >= MVU_TACTICAL_UNLOCK_COST ? '' : 'disabled'}>⚡ 领悟战术招式 (${MVU_TACTICAL_UNLOCK_COST})</button>` : ''}
                                             <button class="wns-btn gold" data-action="mvu-upgrade-skill" data-name="${escapeHtml(ms.name)}" ${canUp ? '' : 'disabled'}>
-                                                ${isMax ? '已满级' : `经验升级 (${ms.upgradeCost})`}
+                                                经验升级 (${ms.upgradeCost})
                                             </button>
                                         </div>
                                     </div>
@@ -712,8 +711,7 @@ function renderSkillsTab(state) {
 
             ${mvuDigest?.matterReconstruct?.enabled ? (() => {
                 const mr = mvuDigest.matterReconstruct;
-                const isMax = mr.tier >= 5;
-                const canUp = !isMax && state.exp >= mr.upgradeCost;
+                const canUp = state.exp >= mr.upgradeCost;
                 const permDone = Object.entries(mr.permBoosts || {}).filter(([, v]) => Boolean(v)).map(([k]) => k);
                 return `
                     <div style="margin-bottom:8px;">
@@ -734,13 +732,13 @@ function renderSkillsTab(state) {
                             </div>
                             ${permDone.length > 0 ? `<div class="wns-muted" style="color:var(--wns-emerald);">永久基因增幅已完成：${permDone.join('、')}</div>` : ''}
                             <div class="wns-card-header" style="margin-top:auto;padding-top:4px;">
-                                <span class="wns-muted">${isMax ? '已进化至圆满 V 阶' : `进化需 ${mr.upgradeCost} 经验`}</span>
+                                <span class="wns-muted">进化需 ${mr.upgradeCost} 经验</span>
                                 <div style="display:flex;gap:6px;flex-wrap:wrap;">
                                     ${!mr.hasActiveMove
                                         ? `<button class="wns-btn" data-action="mvu-awaken-mr" ${state.exp >= MVU_TRAIT_AWAKEN_COST ? '' : 'disabled'}>⚔️ 具现战斗招式 (${MVU_TRAIT_AWAKEN_COST})</button>`
                                         : `<span class="wns-mvu-tag-pill" style="color:#a7f3d0;border-color:rgba(52,211,153,0.45);">✓ 已具现「质形重构·瞬息解构」</span>`}
                                     <button class="wns-btn gold" data-action="mvu-upgrade-mr" ${canUp ? '' : 'disabled'}>
-                                        ${isMax ? '已圆满' : `经验进化 (${mr.upgradeCost})`}
+                                        经验进化 (${mr.upgradeCost})
                                     </button>
                                 </div>
                             </div>
@@ -756,8 +754,7 @@ function renderSkillsTab(state) {
                     </div>
                     <div class="wns-grid-2">
                         ${nativeCustomTraits.map((tr) => {
-                            const isMax = tr.tier >= 5;
-                            const canUp = !isMax && state.exp >= tr.upgradeCost;
+                            const canUp = state.exp >= tr.upgradeCost;
                             return `
                                 <div class="wns-card" style="background:rgba(24,18,43,0.72);border-color:rgba(192,132,252,0.5);">
                                     <div class="wns-card-header">
@@ -768,13 +765,13 @@ function renderSkillsTab(state) {
                                     ${tr.combatEffect ? `<div class="wns-muted" style="color:#fde68a;">常驻：${escapeHtml(tr.combatEffect)}</div>` : ''}
                                     <div class="wns-muted" style="max-height:76px;overflow:auto;">${escapeHtml(tr.desc)}</div>
                                     <div class="wns-card-header" style="margin-top:auto;padding-top:4px;">
-                                        <span class="wns-muted">${isMax ? '本源已至圆满 V 阶' : `进化需 ${tr.upgradeCost} 经验`}</span>
+                                        <span class="wns-muted">进化需 ${tr.upgradeCost} 经验</span>
                                         <div style="display:flex;gap:6px;flex-wrap:wrap;">
                                             ${!tr.hasActiveMove
                                                 ? `<button class="wns-btn" data-action="mvu-awaken-trait-move" data-key="${escapeHtml(tr.key)}" ${state.exp >= MVU_TRAIT_AWAKEN_COST ? '' : 'disabled'}>⚔️ 具现战斗招式 (${MVU_TRAIT_AWAKEN_COST})</button>`
                                                 : `<span class="wns-mvu-tag-pill" style="color:#a7f3d0;border-color:rgba(52,211,153,0.45);">✓ 已具现主动招式</span>`}
                                             <button class="wns-btn gold" data-action="mvu-upgrade-trait" data-key="${escapeHtml(tr.key)}" ${canUp ? '' : 'disabled'}>
-                                                ${isMax ? '已圆满' : `经验进化 (${tr.upgradeCost})`}
+                                                经验进化 (${tr.upgradeCost})
                                             </button>
                                         </div>
                                     </div>
@@ -854,34 +851,32 @@ function renderSkillsTab(state) {
             <div class="wns-filter-group">
                 ${filters.map((f) => `<button class="wns-btn ${activeSkillFilter === f.id ? 'gold' : ''}" data-action="filter-skill" data-filter="${f.id}">${f.label}</button>`).join('')}
             </div>
-            <span class="wns-muted">万界系统技能库（Lv.1~10）：升级自动同步增强角色卡 MVU 技能</span>
+            <span class="wns-muted">万界系统技能库（无等级上限）：升级自动同步增强角色卡 MVU 技能</span>
         </div>
         ${list.length === 0 ? `<div class="wns-card"><div class="wns-muted">暂无系统独立技能。可通过上方「技能推演终端」、商城购买秘籍或幸运轮盘抽取获得！</div></div>` : `
             <div class="wns-grid-2">
                 ${list.map((sk) => {
                     const meta = RARITY_META[sk.rarity] || RARITY_META['普通'];
-                    const maxLv = sk.maxLevel || 10;
-                    const isMax = sk.level >= maxLv;
                     const cost = getSkillUpgradeCost(sk, state);
-                    const canUp = !isMax && state.exp >= cost;
+                    const canUp = state.exp >= cost;
                     const linkedMvu = mvuSkillMap.get(sk.name);
                     return `
                         <div class="wns-card" style="border-color:${meta.color}55;">
                             <div class="wns-card-header">
-                                <span class="wns-card-title">${escapeHtml(sk.name)} <span style="color:var(--wns-cyan)">Lv.${sk.level}/${maxLv}</span></span>
+                                <span class="wns-card-title">${escapeHtml(sk.name)} <span style="color:var(--wns-cyan)">Lv.${sk.level}</span></span>
                                 <div style="display:flex;align-items:center;gap:6px;">
-                                    ${linkedMvu ? `<span class="wns-mvu-tag-pill" style="color:#a7f3d0;border-color:rgba(52,211,153,0.45);">🧬 MVU Lv.${linkedMvu.level}/5</span>` : ''}
+                                    ${linkedMvu ? `<span class="wns-mvu-tag-pill" style="color:#a7f3d0;border-color:rgba(52,211,153,0.45);">🧬 MVU Lv.${linkedMvu.level}</span>` : ''}
                                     <span class="wns-rarity" style="color:${meta.color}">${escapeHtml(sk.rarity)} · ${SKILL_CATEGORIES[sk.category]}</span>
                                 </div>
                             </div>
                             <div class="wns-muted">${escapeHtml(sk.desc)}</div>
                             ${renderMvuSpecPreview(linkedMvu ? { cost: linkedMvu.cost, skillType: linkedMvu.type, tags: linkedMvu.tags, effects: linkedMvu.effects } : sk.mvuSpec)}
                             <div class="wns-card-header" style="margin-top:auto;">
-                                <span class="wns-muted">${isMax ? '已臻至圆满' : `升级需 ${cost} 通用经验`}</span>
+                                <span class="wns-muted">升级需 ${cost} 通用经验</span>
                                 <div style="display:flex;gap:6px;">
                                     ${hasMvu ? `<button class="wns-btn" data-action="mvu-sync-skill" data-id="${sk.id}" title="同步写入角色卡MVU技能与行动选择器">🧬 同步MVU</button>` : ''}
                                     <button class="wns-btn gold" data-action="upgrade-skill" data-id="${sk.id}" ${canUp ? '' : 'disabled'}>
-                                        ${isMax ? '已满级' : '经验升级'}
+                                        经验升级
                                     </button>
                                 </div>
                             </div>

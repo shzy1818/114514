@@ -101,16 +101,28 @@ export function sanitizeMvuTagsAndEffects(tags = [], effects = {}) {
     return { tags: cleanTags, effects: cleanEffects };
 }
 
-export function getMvuSkillUpgradeCost(lv) {
-    const cur = clamp(Math.floor(Number(lv) || 1), 1, 5);
-    if (cur >= 5) return Infinity;
-    return MVU_SKILL_UPGRADE_COSTS[cur] || 800;
+export function getMvuSkillRankMeta(lv) {
+    const n = Math.max(1, Math.floor(Number(lv) || 1));
+    if (MVU_SKILL_RANK_META[n]) return MVU_SKILL_RANK_META[n];
+    return {
+        rank: n >= 10 ? '神话' : '超凡',
+        hit: 8 + (n - 5) * 2,
+        intent: 8 + (n - 5) * 2,
+        med: Math.min(95, 60 + (n - 5) * 5),
+        adv: '超凡/神话级专精，全对抗享高阶优势且快速换弹零消耗',
+    };
+}
+
+function getMvuSkillUpgradeCost(lv) {
+    const cur = Math.max(1, Math.floor(Number(lv) || 1));
+    if (cur <= 4) return MVU_SKILL_UPGRADE_COSTS[cur] || 800;
+    return 800 + (cur - 4) * 400;
 }
 
 export function getMvuTraitUpgradeCost(tier) {
-    const cur = clamp(Math.floor(Number(tier) || 1), 1, 5);
-    if (cur >= 5) return Infinity;
-    return MVU_TRAIT_UPGRADE_COSTS[cur] || 950;
+    const cur = Math.max(1, Math.floor(Number(tier) || 1));
+    if (cur <= 4) return MVU_TRAIT_UPGRADE_COSTS[cur] || 950;
+    return 950 + (cur - 4) * 450;
 }
 
 export const MVU_FOUNDATION_SKILLS = [
@@ -517,7 +529,7 @@ export function extractJmzqDigest(statData, sysState = null) {
     const skillsMap = statData['技能'] && typeof statData['技能'] === 'object' ? statData['技能'] : {};
     const skills = Object.entries(skillsMap).map(([name, raw]) => {
         const obj = (raw && typeof raw === 'object') ? raw : { level: raw, category: '生存专业', type: '被动', cost: '', tags: [], effects: {}, desc: '' };
-        const level = clamp(Math.floor(Number(obj.level) || 1), 1, 5);
+        const level = Math.max(1, Math.floor(Number(obj.level) || 1));
         const type = obj.type === '主动' || Boolean(obj.cost && String(obj.cost).trim()) ? '主动' : '被动';
         const category = ['战斗技能', '生存专业', '战术招式'].includes(obj.category)
             ? obj.category
@@ -532,7 +544,7 @@ export function extractJmzqDigest(statData, sysState = null) {
         return {
             name,
             level,
-            rank: MVU_SKILL_RANK_META[level]?.rank || '入门',
+            rank: getMvuSkillRankMeta(level).rank,
             category,
             type,
             cost: String(obj.cost || '').trim(),
@@ -562,7 +574,7 @@ export function extractJmzqDigest(statData, sysState = null) {
         const combatEffect = String(detail['战斗常驻效果'] || '');
         const tierMatch = `${combatEffect} ${rawDesc}`.match(/系统进化·(\d)阶/);
         const storedTier = Number(sysState?.mvuTraitTiers?.[key]) || (tierMatch ? Number(tierMatch[1]) : 1);
-        const tier = clamp(Math.floor(storedTier), 1, 5);
+        const tier = Math.max(1, Math.floor(storedTier));
         const hasActiveMove = Boolean(
             skillsMap[cleanName]
             || skillsMap[`${cleanName}·释放`]
@@ -1173,7 +1185,8 @@ function mapSystemLvToMvuLv(sysLv) {
     if (lv <= 3) return 2;
     if (lv <= 5) return 3;
     if (lv <= 8) return 4;
-    return 5;
+    if (lv <= 10) return 5;
+    return 5 + Math.floor((lv - 9) / 2);
 }
 
 function upsertTagPrefix(tags, prefix, newValue) {
@@ -1202,8 +1215,7 @@ export function upgradeMvuSkill(statData, sysState, skillName) {
         : { level: Number(raw) || 1, category: '生存专业', type: '被动', cost: '', tags: [], effects: {}, desc: '' };
     statData['技能'][skillName] = sk;
 
-    const curLv = clamp(Math.floor(Number(sk.level) || 1), 1, 5);
-    if (curLv >= 5) return { ok: false, reason: `【${skillName}】已达角色卡大师上限 Lv.5` };
+    const curLv = Math.max(1, Math.floor(Number(sk.level) || 1));
 
     const cost = getMvuSkillUpgradeCost(curLv);
     if (sysState.exp < cost) {
@@ -1212,7 +1224,7 @@ export function upgradeMvuSkill(statData, sysState, skillName) {
 
     sysState.exp -= cost;
     const newLv = curLv + 1;
-    const meta = MVU_SKILL_RANK_META[newLv] || MVU_SKILL_RANK_META[5];
+    const meta = getMvuSkillRankMeta(newLv);
     sk.level = newLv;
     sk.type = sk.type === '主动' || Boolean(sk.cost && String(sk.cost).trim()) ? '主动' : '被动';
     sk.category = ['战斗技能', '生存专业', '战术招式'].includes(sk.category)
@@ -1410,10 +1422,7 @@ export function upgradeMvuCustomTrait(statData, sysState, traitKey) {
 
     sysState.mvuTraitTiers = sysState.mvuTraitTiers && typeof sysState.mvuTraitTiers === 'object' ? sysState.mvuTraitTiers : {};
     const tierMatch = `${detail['战斗常驻效果'] || ''} ${detail['描述'] || ''}`.match(/系统进化·(\d)阶/);
-    const curTier = clamp(Math.floor(Number(sysState.mvuTraitTiers[traitKey]) || (tierMatch ? Number(tierMatch[1]) : 1)), 1, 5);
-    if (curTier >= 5) {
-        return { ok: false, reason: `【${traitKey}】已进化至圆满 V 阶` };
-    }
+    const curTier = Math.max(1, Math.floor(Number(sysState.mvuTraitTiers[traitKey]) || (tierMatch ? Number(tierMatch[1]) : 1)));
 
     const cost = getMvuTraitUpgradeCost(curTier);
     if (sysState.exp < cost) {
@@ -1531,7 +1540,7 @@ export function scalePassiveEffectText(baseText, sysLv) {
         .replace(/\[Lv\.\d+\/10强化:[^\]]*\]\s*/g, '')
         .replace(/\s*【Lv\.\d+[^】]*质变：[^】]*】/g, '')
         .trim();
-    const lv = clamp(Math.floor(Number(sysLv) || 1), 1, 10);
+    const lv = Math.max(1, Math.floor(Number(sysLv) || 1));
     if (!text || lv <= 1) return text;
 
     const stepMatch = text.match(/每升\s*1\s*级[^0-9]{0,6}\+?\s*(\d+)\s*%/);
@@ -1545,7 +1554,7 @@ export function scalePassiveEffectText(baseText, sysLv) {
     });
 
     text = text.replace(/(\d+(?:\.\d+)?)%/g, (_, num) => {
-        const nextPct = Math.min(75, Math.round(Number(num) + (lv - 1) * pctStep));
+        const nextPct = Math.min(95, Math.round(Number(num) + (lv - 1) * pctStep));
         return `${nextPct}%`;
     });
 
@@ -1553,8 +1562,8 @@ export function scalePassiveEffectText(baseText, sysLv) {
     text = text.replace(/(?<![A-Za-z0-9.])([+-])\s*(\d+)(?!\s*%)(?!\s*\/)/g, (_, sign, num) => {
         const baseNum = Number(num);
         const nextVal = sign === '+'
-            ? Math.min(8, baseNum + delta)
-            : Math.min(6, baseNum + delta);
+            ? Math.min(30, baseNum + delta)
+            : Math.min(20, baseNum + delta);
         return `${sign}${nextVal}`;
     });
 
@@ -1572,9 +1581,9 @@ export function scalePassiveEffectText(baseText, sysLv) {
 
 function scaleActiveEffectText(baseText, sysLv) {
     let raw = String(baseText || '')
-        .replace(/\[Lv\.\d+\/10强化:[^\]]*\]\s*/g, '')
+        .replace(/\[Lv\.\d+(?:\/10)?强化:[^\]]*\]\s*/g, '')
         .trim();
-    const lv = clamp(Math.floor(Number(sysLv) || 1), 1, 10);
+    const lv = Math.max(1, Math.floor(Number(sysLv) || 1));
     if (!raw || lv <= 1) return raw;
 
     const mult = 1 + (lv - 1) * 0.15;
@@ -1622,14 +1631,14 @@ function scaleActiveEffectText(baseText, sysLv) {
 
 function buildQuantitativePassiveSpec(skill, sysLv) {
     const text = `${skill?.name || ''} ${skill?.desc || ''}`;
-    const bonus = clamp(1 + Math.floor(sysLv / 2), 1, 8);
-    const pct = Math.min(75, 15 + (sysLv - 1) * 5);
+    const bonus = Math.max(1, 1 + Math.floor(sysLv / 2));
+    const pct = Math.min(95, 15 + (sysLv - 1) * 5);
     if (/心志|意志|精神|理智|san|恐慌|动摇|冷静|神经|灵魂/i.test(text)) {
         return {
             attr: 'L',
             category: '战斗技能',
             effectKey: '精神防线固化',
-            effectVal: `常驻被动：意志(L)与恐慌/动摇豁免检定 +${bonus}；目睹血腥惨状、变异体突袭或尸潮威压时，SAN 损失减少 ${pct}%（Lv.${sysLv}/10）`,
+            effectVal: `常驻被动：意志(L)与恐慌/动摇豁免检定 +${bonus}；目睹血腥惨状、变异体突袭或尸潮威压时，SAN 损失减少 ${pct}%（Lv.${sysLv}）`,
         };
     }
     if (/弹道|射击|枪|狙|瞄准|提前量|弓|弩|远程|鹰眼/i.test(text)) {
@@ -1637,7 +1646,7 @@ function buildQuantitativePassiveSpec(skill, sysLv) {
             attr: 'P',
             category: '战斗技能',
             effectKey: '提前量弹道演算',
-            effectVal: `常驻被动：热兵器/激光/弓弩等远程攻击命中检定 +${bonus}；对高速移动目标的远程命中惩罚减半，部位瞄准防御 DC -${bonus}（Lv.${sysLv}/10）`,
+            effectVal: `常驻被动：热兵器/激光/弓弩等远程攻击命中检定 +${bonus}；对高速移动目标的远程命中惩罚减半，部位瞄准防御 DC -${bonus}（Lv.${sysLv}）`,
         };
     }
     if (/闪避|身法|潜行|隐蔽|敏捷|跑酷|脚步|反射|躲避/i.test(text)) {
@@ -1645,7 +1654,7 @@ function buildQuantitativePassiveSpec(skill, sysLv) {
             attr: 'A',
             category: '战斗技能',
             effectKey: '极限身法反射',
-            effectVal: `常驻被动：闪避、先手与潜行检定 +${bonus}；狭小地形闪避惩罚减半，移动噪音降低 ${pct}%（Lv.${sysLv}/10）`,
+            effectVal: `常驻被动：闪避、先手与潜行检定 +${bonus}；狭小地形闪避惩罚减半，移动噪音降低 ${pct}%（Lv.${sysLv}）`,
         };
     }
     if (/格斗|近战|刀|剑|枪法|体魄|铁骨|抗击打|防御|肌肉/i.test(text)) {
@@ -1653,7 +1662,7 @@ function buildQuantitativePassiveSpec(skill, sysLv) {
             attr: 'S',
             category: '战斗技能',
             effectKey: '近战体魄专精',
-            effectVal: `常驻被动：近战命中与格挡反击检定 +${bonus}；近身物理受创伤害额外减免 ${Math.min(45, 10 + sysLv * 3)}%（Lv.${sysLv}/10）`,
+            effectVal: `常驻被动：近战命中与格挡反击检定 +${bonus}；近身物理受创伤害额外减免 ${Math.min(45, 10 + sysLv * 3)}%（Lv.${sysLv}）`,
         };
     }
     if (/医|急救|包扎|解剖|药理|毒|抗性|自愈|体质|耐力/i.test(text)) {
@@ -1661,14 +1670,14 @@ function buildQuantitativePassiveSpec(skill, sysLv) {
             attr: 'E',
             category: '生存专业',
             effectKey: '生理机能强化',
-            effectVal: `常驻被动：耐力/急救相关检定 +${bonus}；创伤出血压制与医疗物品恢复效率提升 ${pct}%（Lv.${sysLv}/10）`,
+            effectVal: `常驻被动：耐力/急救相关检定 +${bonus}；创伤出血压制与医疗物品恢复效率提升 ${pct}%（Lv.${sysLv}）`,
         };
     }
     return {
         attr: 'I',
         category: '战斗技能',
         effectKey: '系统常驻专精',
-        effectVal: `常驻被动：对应领域动作与判定检定 +${bonus}，综合失误率与精力损耗降低 ${pct}%（Lv.${sysLv}/10） | ${skill?.desc || ''}`.trim(),
+        effectVal: `常驻被动：对应领域动作与判定检定 +${bonus}，综合失误率与精力损耗降低 ${pct}%（Lv.${sysLv}） | ${skill?.desc || ''}`.trim(),
     };
 }
 
@@ -1676,14 +1685,14 @@ export function materializeSkillToMvu(statData, skill) {
     if (!isJmzqStatData(statData) || !skill?.name) return { ok: false, reason: '无效的 MVU 状态或技能' };
     statData['技能'] = statData['技能'] || {};
     const existing = statData['技能'][skill.name];
-    const sysLv = clamp(Math.floor(Number(skill.level) || 1), 1, 10);
+    const sysLv = Math.max(1, Math.floor(Number(skill.level) || 1));
     const lv = mapSystemLvToMvuLv(sysLv);
-    const meta = MVU_SKILL_RANK_META[lv] || MVU_SKILL_RANK_META[1];
+    const meta = getMvuSkillRankMeta(lv);
     const isAbility = skill.category === 'ability';
-    const power = clamp(16 + sysLv * 4, 20, 56);
+    const power = Math.max(20, 16 + sysLv * 4);
     const distBonus = Math.floor(sysLv / 2);
     const upgradeTag = sysLv >= 2
-        ? `[Lv.${sysLv}/10强化: 效果强度+${(sysLv - 1) * 15}% / 判定与持续增强]`
+        ? `[Lv.${sysLv}强化: 效果强度+${(sysLv - 1) * 15}% / 判定与持续增强]`
         : '';
 
     const applyActiveGrowth = (rawTags, rawEffects, rawCost) => {
@@ -1744,8 +1753,8 @@ export function materializeSkillToMvu(statData, skill) {
                 passiveEffects[ek] = scalePassiveEffectText(ev, sysLv);
             }
             const nextPassiveTags = tags.some((t) => /^系统阶位\s*:/.test(t))
-                ? upsertTagPrefix(tags, '系统阶位: ', `Lv.${sysLv}/10`)
-                : [...tags, `系统阶位: Lv.${sysLv}/10`];
+                ? upsertTagPrefix(tags, '系统阶位: ', `Lv.${sysLv}`)
+                : [...tags, `系统阶位: Lv.${sysLv}`];
             const scaledDesc = scalePassiveEffectText(skill.desc || '', sysLv);
             statData['技能'][skill.name] = {
                 level: lv,
@@ -1754,7 +1763,7 @@ export function materializeSkillToMvu(statData, skill) {
                 cost: '',
                 tags: nextPassiveTags,
                 effects: passiveEffects,
-                desc: `【系统被动·${skill.rarity || '稀有'} Lv.${sysLv}/10】${scaledDesc}`,
+                desc: `【系统被动·${skill.rarity || '稀有'} Lv.${sysLv}】${scaledDesc}`,
             };
         } else {
             const rawExistingSlot = String(existing?.cost || '').match(/^(动作|攻击)\s*[:：]/)?.[1] || '';
@@ -1778,7 +1787,7 @@ export function materializeSkillToMvu(statData, skill) {
                 cost: finalCost,
                 tags: nextTags,
                 effects: nextEffects,
-                desc: `【系统${isAbility ? '异能' : '战技'}·${skill.rarity || '稀有'} Lv.${sysLv}/10】${skill.desc || ''}`,
+                desc: `【系统${isAbility ? '异能' : '战技'}·${skill.rarity || '稀有'} Lv.${sysLv}】${skill.desc || ''}`,
             };
         }
         if (isAbility) {
@@ -1805,11 +1814,11 @@ export function materializeSkillToMvu(statData, skill) {
             category: pSpec.category,
             type: '被动',
             cost: '',
-            tags: [`关联属性: ${pSpec.attr}`, '常驻被动', `系统阶位: Lv.${sysLv}/10`],
+            tags: [`关联属性: ${pSpec.attr}`, '常驻被动', `系统阶位: Lv.${sysLv}`],
             effects: {
                 [pSpec.effectKey]: pSpec.effectVal,
             },
-            desc: `【系统习得·${skill.rarity} Lv.${sysLv}/10】${skill.desc || ''}`,
+            desc: `【系统习得·${skill.rarity} Lv.${sysLv}】${skill.desc || ''}`,
         };
         return { ok: true, targetPath: `/技能/${skill.name}`, message: `被动技能【${skill.name}】(MVU Lv.${lv}·${meta.rank}) 已写入 MVU 技能栏！` };
     }
@@ -1841,7 +1850,7 @@ export function materializeSkillToMvu(statData, skill) {
         cost: finalCost,
         tags: nextTags,
         effects: nextEffects,
-        desc: `【系统${isAbility ? '异能' : '战技'}·${skill.rarity} Lv.${sysLv}/10】${skill.desc || ''}`,
+        desc: `【系统${isAbility ? '异能' : '战技'}·${skill.rarity} Lv.${sysLv}】${skill.desc || ''}`,
     };
 
     if (isAbility) {
@@ -3086,9 +3095,9 @@ export function transferAllBagItemsToMvu(statData, sysState, { deferDeduct = fal
 // ==================== 扩展异能：质形重构（分解异能）联动 ====================
 
 export function getMatterReconstructMoveSpec(tier = 1) {
-    const t = clamp(Math.floor(Number(tier) || 1), 1, 5);
-    const power = clamp(18 + t * 8, 20, 65);
-    const stamina = Math.max(5, 9 - t);
+    const t = Math.max(1, Math.floor(Number(tier) || 1));
+    const power = Math.max(20, 18 + t * 8);
+    const stamina = Math.max(4, 9 - Math.min(5, t));
     const dist = t >= 4 ? '近距(3)' : t >= 2 ? '近距(2)' : '贴身(1)';
     const speedMult = Number((1 + (t - 1) * 0.5).toFixed(1));
     const staMult = Number(Math.max(0.4, 1 - (t - 1) * 0.15).toFixed(2));
@@ -3119,7 +3128,7 @@ export function awakenMatterReconstructMove(statData, sysState) {
     }
 
     const mrKey = '[扩展异能]质形重构';
-    const tier = clamp(Math.floor(Number(sysState?.mvuTraitTiers?.[mrKey]) || 1), 1, 5);
+    const tier = Math.max(1, Math.floor(Number(sysState?.mvuTraitTiers?.[mrKey]) || 1));
     const mvSpec = getMatterReconstructMoveSpec(tier);
     sysState.exp -= MVU_TRAIT_AWAKEN_COST;
 
@@ -3156,8 +3165,7 @@ export function upgradeMatterReconstruct(statData, sysState) {
 
     const mrKey = '[扩展异能]质形重构';
     sysState.mvuTraitTiers = sysState.mvuTraitTiers && typeof sysState.mvuTraitTiers === 'object' ? sysState.mvuTraitTiers : {};
-    const curTier = clamp(Math.floor(Number(sysState.mvuTraitTiers[mrKey]) || 1), 1, 5);
-    if (curTier >= 5) return { ok: false, reason: '【质形重构】已进化至圆满 V 阶' };
+    const curTier = Math.max(1, Math.floor(Number(sysState.mvuTraitTiers[mrKey]) || 1));
 
     const cost = getMvuTraitUpgradeCost(curTier);
     if (sysState.exp < cost) {
@@ -3177,7 +3185,7 @@ export function upgradeMatterReconstruct(statData, sysState) {
         5: { I: 1, P: 1 },
     };
     const gainedParts = [];
-    for (const [k, delta] of Object.entries(tierDeltaMap[newTier] || {})) {
+    for (const [k, delta] of Object.entries(tierDeltaMap[newTier] || (newTier % 2 === 0 ? { I: 1 } : { P: 1 }))) {
         const before = Number(statData.SPECIAL[k]) || 0;
         const after = Math.max(-10, before + delta);
         statData.SPECIAL[k] = after;
