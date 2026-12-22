@@ -107,6 +107,11 @@ import {
     upgradeMvuShelterAttr,
     upgradeMvuCampBuilding,
     applyMvuBuildingFacility,
+    editMvuHostStats,
+    editMvuNativeSkill,
+    editMvuCustomTrait,
+    editMvuShelter,
+    editMvuCampBuilding,
 } from './mvu_bridge.js';
 import {
     ensureCharacterBlueprintWorldbook,
@@ -117,6 +122,7 @@ import {
 } from './blueprint_codex.js';
 
 let activeTab = 'status';
+let activeEditor = null;
 let activeSkillFilter = 'all';
 let skillGenHint = '';
 let skillGenCat = 'auto';
@@ -376,6 +382,7 @@ function openModal() {
 }
 
 function closeModal() {
+    activeEditor = null;
     const modal = document.getElementById('st-wn-sys-modal');
     modal?.classList.remove('open');
 }
@@ -442,6 +449,7 @@ function renderModal() {
                     <div class="wns-res-pill">通用经验 <span class="wns-res-val cyan">${state.exp}</span></div>
                     <div class="wns-res-pill">通用点 <span class="wns-res-val">${state.points}</span></div>
                     <div class="wns-res-pill">属性点 <span class="wns-res-val emerald">${state.freeAttrPoints}</span></div>
+                    <button class="wns-btn wns-edit-btn" data-action="open-editor" data-edit-kind="host" title="直接编辑宿主数值、属性与称号">✏️ 改数值</button>
                     <button class="wns-btn" data-action="reset-win-pos" title="双击顶栏也可居中复位">居中</button>
                     <button class="wns-close-btn" data-action="close">关闭</button>
                 </div>
@@ -452,6 +460,7 @@ function renderModal() {
             <div class="wns-body">
                 ${renderTabBody(state)}
             </div>
+            ${activeEditor ? renderEditorOverlay(state, activeEditor) : ''}
         </div>
     `;
 
@@ -607,7 +616,10 @@ function renderStatusTab(state) {
             <div class="wns-card">
                 <div class="wns-card-header">
                     <span class="wns-card-title">宿主：${escapeHtml(state.hostName || '宿主')}</span>
-                    <span class="wns-realm-tag">${escapeHtml(realm)}</span>
+                    <div style="display:flex;align-items:center;gap:6px;">
+                        <button class="wns-btn wns-edit-btn" data-action="open-editor" data-edit-kind="host">✏️ 编辑数值</button>
+                        <span class="wns-realm-tag">${escapeHtml(realm)}</span>
+                    </div>
                 </div>
                 <div class="wns-muted">当前等级：<b>Lv.${state.level}</b>（每升 1 级固定获得 +1 自由属性点，直接强化 MVU SPECIAL）</div>
                 <div class="wns-progress-wrap"><div class="wns-progress-bar" style="width:${pct}%"></div></div>
@@ -697,6 +709,7 @@ function renderSkillsTab(state) {
                                     <div class="wns-card-header" style="margin-top:auto;padding-top:4px;">
                                         <span class="wns-muted">升级需 ${ms.upgradeCost} 经验</span>
                                         <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                                            <button class="wns-btn wns-edit-btn" data-action="open-editor" data-edit-kind="mvu-skill" data-edit-name="${escapeHtml(ms.name)}">✏️ 编辑</button>
                                             ${canUnlockTac ? `<button class="wns-btn" data-action="mvu-unlock-tactical" data-name="${escapeHtml(ms.name)}" ${state.exp >= MVU_TACTICAL_UNLOCK_COST ? '' : 'disabled'}>⚡ 领悟战术招式 (${MVU_TACTICAL_UNLOCK_COST})</button>` : ''}
                                             <button class="wns-btn gold" data-action="mvu-upgrade-skill" data-name="${escapeHtml(ms.name)}" ${canUp ? '' : 'disabled'}>
                                                 经验升级 (${ms.upgradeCost})
@@ -767,6 +780,7 @@ function renderSkillsTab(state) {
                                     <div class="wns-card-header" style="margin-top:auto;padding-top:4px;">
                                         <span class="wns-muted">进化需 ${tr.upgradeCost} 经验</span>
                                         <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                                            <button class="wns-btn wns-edit-btn" data-action="open-editor" data-edit-kind="mvu-trait" data-edit-name="${escapeHtml(tr.key)}">✏️ 编辑</button>
                                             ${!tr.hasActiveMove
                                                 ? `<button class="wns-btn" data-action="mvu-awaken-trait-move" data-key="${escapeHtml(tr.key)}" ${state.exp >= MVU_TRAIT_AWAKEN_COST ? '' : 'disabled'}>⚔️ 具现战斗招式 (${MVU_TRAIT_AWAKEN_COST})</button>`
                                                 : `<span class="wns-mvu-tag-pill" style="color:#a7f3d0;border-color:rgba(52,211,153,0.45);">✓ 已具现主动招式</span>`}
@@ -874,6 +888,7 @@ function renderSkillsTab(state) {
                             <div class="wns-card-header" style="margin-top:auto;">
                                 <span class="wns-muted">升级需 ${cost} 通用经验</span>
                                 <div style="display:flex;gap:6px;">
+                                    <button class="wns-btn wns-edit-btn" data-action="open-editor" data-edit-kind="skill" data-edit-id="${escapeHtml(sk.id)}">✏️ 编辑</button>
                                     ${hasMvu ? `<button class="wns-btn" data-action="mvu-sync-skill" data-id="${sk.id}" title="同步写入角色卡MVU技能与行动选择器">🧬 同步MVU</button>` : ''}
                                     <button class="wns-btn gold" data-action="upgrade-skill" data-id="${sk.id}" ${canUp ? '' : 'disabled'}>
                                         经验升级
@@ -923,6 +938,7 @@ function renderQuestsTab(state) {
                                 奖励：${q.rewards.exp ? `经验+${q.rewards.exp} ` : ''}${q.rewards.points ? `通用点+${q.rewards.points} ` : ''}${q.rewards.attrPoints ? `属性点+${q.rewards.attrPoints} ` : ''}${q.rewards.items?.length ? q.rewards.items.map((i) => `${i.name}×${i.count}`).join('、') : ''}
                             </div>
                             <div style="display:flex;gap:6px;margin-top:4px;">
+                                <button class="wns-btn wns-edit-btn" data-action="open-editor" data-edit-kind="quest" data-edit-id="${escapeHtml(q.id || '')}" data-edit-name="${escapeHtml(q.name)}">✏️ 编辑</button>
                                 <button class="wns-btn emerald" data-action="manual-quest-done" data-name="${escapeHtml(q.name)}">手动领奖完成</button>
                                 <button class="wns-btn rose" data-action="manual-quest-fail" data-name="${escapeHtml(q.name)}">放弃/失败</button>
                             </div>
@@ -957,6 +973,7 @@ function renderQuestsTab(state) {
                         <div class="wns-card-header">
                             <span class="wns-card-title">${a.unlocked ? '🏆 ' : '🔒 '}${escapeHtml(a.name)}</span>
                             <div style="display:flex;align-items:center;gap:6px;">
+                                <button class="wns-btn wns-edit-btn" data-action="open-editor" data-edit-kind="achievement" data-edit-id="${escapeHtml(a.id || '')}" data-edit-name="${escapeHtml(a.name)}">✏️ 编辑</button>
                                 ${!a.unlocked && a.progressText ? `<span class="wns-mvu-tag-pill" style="color:var(--wns-cyan);border-color:rgba(56,189,248,0.45);">进度：${escapeHtml(a.progressText)}</span>` : ''}
                                 <span class="wns-rarity" style="color:${a.unlocked ? '#fbbf24' : '#94a3b8'}">${a.unlocked ? '已达成' : '未解锁'}</span>
                             </div>
@@ -1031,12 +1048,14 @@ function renderShopTab(state) {
                 const finalPrice = tEff.shopDiscount > 0 ? Math.max(1, Math.round(item.price * (1 - tEff.shopDiscount))) : item.price;
                 const canBuy = !soldOut && state.points >= finalPrice;
                 const isCustom = !item.permanentSupply && state.customShopItems.some((c) => c.id === item.id);
+                const isEditableShopItem = isCustom || (state.supplyCatalog || []).some((c) => c.id === item.id);
                 const bonusHtml = formatAttrBonuses(item.attrBonuses);
                 return `
                     <div class="wns-card" style="border-color:${meta.color}55;">
                         <div class="wns-card-header">
                             <span class="wns-card-title">${escapeHtml(item.name)}</span>
                             <div style="display:flex;align-items:center;gap:4px;">
+                                ${isEditableShopItem ? `<button class="wns-btn wns-edit-btn" data-action="open-editor" data-edit-kind="shop-item" data-edit-id="${escapeHtml(item.id)}">✏️</button>` : ''}
                                 ${item.permanentSupply ? `<span class="wns-mvu-tag-pill" style="color:#6ee7b7;border-color:rgba(52,211,153,0.45);">🔒 常驻补给</span>` : ''}
                                 ${isCustom ? `<button class="wns-pin-btn ${item.pinned ? 'pinned' : ''}" data-action="toggle-pin-shop" data-id="${item.id}" title="锁定后下次检索不会被清理">${item.pinned ? '★已锁' : '☆锁定'}</button>` : ''}
                                 <span class="wns-rarity" style="color:${meta.color}">${escapeHtml(item.rarity)}</span>
@@ -1155,6 +1174,7 @@ function renderBuildingTab(state) {
                                 return `<button class="wns-btn ${key === 'repair' ? 'emerald' : 'gold'}" data-action="mvu-upgrade-shelter" data-name="${escapeHtml(sh.name)}" data-key="${key}" ${disabled ? 'disabled' : ''}>${escapeHtml(spec.label)} (${spec.cost}点)</button>`;
                             }).join('')}
                             <button class="wns-btn" data-action="select-bld-target" data-val="shelter::${escapeHtml(sh.name)}">🎯 设为设施目标</button>
+                            <button class="wns-btn wns-edit-btn" data-action="open-editor" data-edit-kind="shelter" data-edit-name="${escapeHtml(sh.name)}">✏️ 编辑</button>
                         </div>
                     </div>
                 `).join('')}
@@ -1181,6 +1201,7 @@ function renderBuildingTab(state) {
                                 <button class="wns-btn gold" data-action="mvu-upgrade-camp-bld" data-name="${escapeHtml(b.name)}" data-mode="level" ${canLv ? '' : 'disabled'}>${b.level >= 5 ? '已满级 Lv.5' : `⬆️ 升级 Lv.${b.level + 1} (${lvCost}点)`}</button>
                                 <button class="wns-btn emerald" data-action="mvu-upgrade-camp-bld" data-name="${escapeHtml(b.name)}" data-mode="repair" ${canRepair ? '' : 'disabled'}>🔧 修缮 (80点)</button>
                                 <button class="wns-btn" data-action="select-bld-target" data-val="camp_replace::${escapeHtml(b.name)}">🎯 设为替换目标</button>
+                                <button class="wns-btn wns-edit-btn" data-action="open-editor" data-edit-kind="camp-building" data-edit-name="${escapeHtml(b.name)}">✏️ 编辑</button>
                             </div>
                         </div>
                     `;
@@ -1296,6 +1317,7 @@ function renderBagTab(state) {
                                     }
                                 ` : ''}
                                 ${(!hasMvu || !isEquip || isBpOrSk) ? `<button class="wns-btn ${it.equipped ? 'rose' : (isBpOrSk ? 'emerald' : 'gold')}" data-action="use-item" data-id="${it.id}">${escapeHtml(btnLabel)}</button>` : ''}
+                                <button class="wns-btn wns-edit-btn" data-action="open-editor" data-edit-kind="bag-item" data-edit-id="${escapeHtml(it.id)}">✏️ 编辑</button>
                                 <button class="wns-btn rose" data-action="recycle-item" data-id="${it.id}" data-qty="1" ${it.equipped ? 'disabled title="请先卸下后再回收"' : `title="回收 1 件并返还 ${recycleUnit} 通用点"`}>♻️ 回收 (+${recycleUnit}点)</button>
                                 ${curCount > 1 && !it.equipped ? `<button class="wns-btn rose" data-action="recycle-item" data-id="${it.id}" data-qty="${curCount}" title="回收全部 ${curCount} 件并返还 ${recycleUnit * curCount} 通用点">♻️ 全部回收 (+${recycleUnit * curCount}点)</button>` : ''}
                             </div>
@@ -1342,6 +1364,7 @@ function renderBagTab(state) {
                                 <div class="wns-card-header" style="margin-top:auto;gap:6px;flex-wrap:wrap;">
                                     <span class="wns-muted" style="color:var(--wns-gold);font-weight:700;">制造费 ${cost} 点</span>
                                     <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                                        <button class="wns-btn wns-edit-btn" data-action="open-editor" data-edit-kind="blueprint" data-edit-id="${escapeHtml(bp.id)}">✏️ 编辑</button>
                                         ${hasMvu ? `<button class="wns-btn" data-action="mvu-sync-blueprint" data-id="${bp.id}" title="同时同步至 MVU 生产工作台与质形重构图谱库">🧬 同步工作台/图谱</button>` : ''}
                                         <button class="wns-btn gold" data-action="craft-blueprint" data-id="${bp.id}" ${canCraft ? '' : 'disabled'}>立即打造</button>
                                     </div>
@@ -1614,9 +1637,633 @@ async function runSubApiTurnJudge(messageIndex, { forceRejudge = false } = {}) {
     }
 }
 
+// ==================== 面板直改编辑器 ====================
+
+function parseTagsInput(raw) {
+    return String(raw || '')
+        .split(/[,，\n]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+}
+
+function formatEffectsForInput(effects) {
+    if (!effects || typeof effects !== 'object' || Array.isArray(effects)) return '';
+    return Object.entries(effects)
+        .filter(([k, v]) => !String(k).startsWith('_') && v !== undefined && v !== null && String(v).trim() !== '')
+        .map(([k, v]) => `${k}: ${v}`)
+        .join('\n');
+}
+
+function parseEffectsInput(raw) {
+    const out = {};
+    const lines = String(raw || '').split(/\r?\n/);
+    for (const line of lines) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        const idx = trimmed.search(/[:：]/);
+        if (idx > 0) {
+            const k = trimmed.slice(0, idx).trim();
+            const v = trimmed.slice(idx + 1).trim();
+            if (k && v) out[k] = v;
+        } else {
+            out['效果'] = out['效果'] ? `${out['效果']}；${trimmed}` : trimmed;
+        }
+    }
+    return out;
+}
+
+function editorFieldHtml(label, field, value, { type = 'text', min = null, max = null, step = null, span2 = false, placeholder = '' } = {}) {
+    const minAttr = min !== null ? ` min="${min}"` : '';
+    const maxAttr = max !== null ? ` max="${max}"` : '';
+    const stepAttr = step !== null ? ` step="${step}"` : '';
+    const phAttr = placeholder ? ` placeholder="${escapeHtml(placeholder)}"` : '';
+    const cls = span2 ? ' style="grid-column:1 / -1;"' : '';
+    return `
+        <label class="wns-editor-field"${cls}>
+            <span>${escapeHtml(label)}</span>
+            <input class="wns-input" type="${type}" data-field="${escapeHtml(field)}" value="${escapeHtml(String(value ?? ''))}"${minAttr}${maxAttr}${stepAttr}${phAttr} />
+        </label>
+    `;
+}
+
+function editorTextareaHtml(label, field, value, { span2 = true, placeholder = '' } = {}) {
+    const phAttr = placeholder ? ` placeholder="${escapeHtml(placeholder)}"` : '';
+    const cls = span2 ? ' style="grid-column:1 / -1;"' : '';
+    return `
+        <label class="wns-editor-field"${cls}>
+            <span>${escapeHtml(label)}</span>
+            <textarea class="wns-editor-textarea" data-field="${escapeHtml(field)}"${phAttr}>${escapeHtml(String(value ?? ''))}</textarea>
+        </label>
+    `;
+}
+
+function editorSelectHtml(label, field, currentVal, options, { span2 = false } = {}) {
+    const cls = span2 ? ' style="grid-column:1 / -1;"' : '';
+    const opts = options.map((opt) => {
+        const val = typeof opt === 'object' ? opt.value : opt;
+        const text = typeof opt === 'object' ? opt.label : opt;
+        return `<option value="${escapeHtml(val)}" ${String(currentVal) === String(val) ? 'selected' : ''}>${escapeHtml(text)}</option>`;
+    }).join('');
+    return `
+        <label class="wns-editor-field"${cls}>
+            <span>${escapeHtml(label)}</span>
+            <select class="wns-select" data-field="${escapeHtml(field)}">${opts}</select>
+        </label>
+    `;
+}
+
+function renderEditorOverlay(state, editor) {
+    if (!editor || !editor.kind) return '';
+    const mvuDigest = getMvuDigestSafe();
+    const rarities = Object.keys(RARITY_META);
+    let title = '编辑数据';
+    let bodyHtml = '';
+
+    if (editor.kind === 'host') {
+        title = '✏️ 修改宿主数值与 MVU 属性';
+        const sp = mvuDigest?.special || {};
+        const core = mvuDigest?.core || {};
+        bodyHtml = `
+            <div class="wns-editor-grid">
+                ${editorFieldHtml('宿主名称', 'hostName', state.hostName || '宿主')}
+                ${editorFieldHtml('宿主等级 (Lv)', 'level', state.level, { type: 'number', min: 1 })}
+                ${editorFieldHtml('通用点', 'points', state.points, { type: 'number', min: 0 })}
+                ${editorFieldHtml('通用经验', 'exp', state.exp, { type: 'number', min: 0 })}
+                ${editorFieldHtml('自由属性点', 'freeAttrPoints', state.freeAttrPoints, { type: 'number', min: 0 })}
+                ${editorFieldHtml('累计击杀', 'totalKills', state.totalKills, { type: 'number', min: 0 })}
+                ${editorFieldHtml('当前佩戴称号（可自定义）', 'equippedTitle', state.equippedTitle || '初醒宿主', { span2: true })}
+            </div>
+            ${mvuDigest ? `
+                <div class="wns-editor-section">🧬 角色卡 MVU SPECIAL 七维</div>
+                <div class="wns-editor-grid">
+                    ${['S', 'P', 'E', 'C', 'I', 'A', 'L'].map((k) => editorFieldHtml(JMZQ_SPECIAL_KEYS[k]?.label || k, `sp_${k}`, sp[k] ?? 0, { type: 'number', min: 0 })).join('')}
+                </div>
+                <div class="wns-editor-section">🧬 角色卡 MVU 核心状态</div>
+                <div class="wns-editor-grid">
+                    ${editorFieldHtml('当前 HP', 'hp_current', core.hp ?? 0, { type: 'number', min: 0 })}
+                    ${editorFieldHtml('最大 HP', 'hp_max', core.hpMax ?? 100, { type: 'number', min: 1 })}
+                    ${editorFieldHtml('当前体力', 'stamina_current', core.stamina ?? 0, { type: 'number', min: 0 })}
+                    ${editorFieldHtml('最大体力', 'stamina_max', core.staminaMax ?? 100, { type: 'number', min: 1 })}
+                    ${editorFieldHtml('当前精神', 'sanity_current', core.sanity ?? 0, { type: 'number', min: 0 })}
+                    ${editorFieldHtml('最大精神', 'sanity_max', core.sanityMax ?? 100, { type: 'number', min: 1 })}
+                </div>
+            ` : ''}
+        `;
+    } else if (editor.kind === 'skill') {
+        const sk = state.skills.find((s) => s.id === editor.id);
+        if (!sk) return '';
+        title = `✏️ 编辑系统技能 · ${sk.name}`;
+        const spec = sk.mvuSpec || {};
+        bodyHtml = `
+            <div class="wns-editor-grid">
+                ${editorFieldHtml('技能名称', 'name', sk.name)}
+                ${editorFieldHtml('技能等级 (Lv)', 'level', sk.level, { type: 'number', min: 1 })}
+                ${editorSelectHtml('稀有度', 'rarity', sk.rarity, rarities)}
+                ${editorSelectHtml('技能分类', 'category', sk.category, Object.entries(SKILL_CATEGORIES).map(([v, label]) => ({ value: v, label })))}
+                ${editorTextareaHtml('技能介绍/描述', 'desc', sk.desc || '')}
+            </div>
+            <div class="wns-editor-section">🧬 战斗规范 / MVU 参数</div>
+            <div class="wns-editor-grid">
+                ${editorFieldHtml('消耗 (cost)', 'cost', spec.cost || '', { span2: true, placeholder: '如：动作: 15体力 / 被动无消耗' })}
+                ${editorFieldHtml('标签 (逗号分隔)', 'tags', Array.isArray(spec.tags) ? spec.tags.join(', ') : '', { span2: true })}
+                ${editorTextareaHtml('效果条目 (每行 "效果名: 描述")', 'effects', formatEffectsForInput(spec.effects))}
+                ${mvuDigest ? `
+                    <label style="grid-column:1 / -1;display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;">
+                        <input type="checkbox" data-field="syncMvu" checked />
+                        <span>保存后自动同步写入角色卡 MVU 技能栏</span>
+                    </label>
+                ` : ''}
+            </div>
+        `;
+    } else if (editor.kind === 'mvu-skill') {
+        const ms = (mvuDigest?.skills || []).find((s) => s.name === editor.name);
+        if (!ms) return '';
+        title = `✏️ 编辑角色卡技能 · ${ms.name}`;
+        bodyHtml = `
+            <div class="wns-editor-grid">
+                ${editorFieldHtml('技能名称', 'name', ms.name)}
+                ${editorFieldHtml('技能等级 (Lv)', 'level', ms.level, { type: 'number', min: 1 })}
+                ${editorSelectHtml('分类', 'category', ms.category, ['战斗技能', '生存专业', '战术招式'])}
+                ${editorSelectHtml('类型', 'type', ms.type, ['主动', '被动'])}
+                ${editorFieldHtml('消耗 (cost)', 'cost', ms.cost || '', { span2: true })}
+                ${editorFieldHtml('标签 (逗号分隔)', 'tags', Array.isArray(ms.tags) ? ms.tags.join(', ') : '', { span2: true })}
+                ${editorTextareaHtml('效果条目 (每行 "效果名: 描述")', 'effects', formatEffectsForInput(ms.effects))}
+                ${editorTextareaHtml('技能介绍/描述', 'desc', ms.desc || '')}
+            </div>
+        `;
+    } else if (editor.kind === 'mvu-trait') {
+        const tr = (mvuDigest?.customTraits || []).find((t) => t.key === editor.name);
+        if (!tr) return '';
+        title = `✏️ 编辑特质/异能 · ${tr.key}`;
+        bodyHtml = `
+            <div class="wns-editor-grid">
+                ${editorFieldHtml('进化阶位 (阶)', 'tier', tr.tier, { type: 'number', min: 1 })}
+                ${editorFieldHtml('属性修正', 'attrMod', tr.attrMod || '', { placeholder: '如：I:2, L:1' })}
+                ${editorFieldHtml('战斗常驻效果', 'combatEffect', tr.combatEffect || '', { span2: true })}
+                ${editorTextareaHtml('详细描述', 'desc', tr.desc || '')}
+            </div>
+        `;
+    } else if (editor.kind === 'bag-item') {
+        const it = state.inventory.find((x) => x.id === editor.id);
+        if (!it) return '';
+        title = `✏️ 编辑背包物品 · ${it.name}`;
+        const spec = it.mvuSpec || {};
+        const bSpec = it.buildingSpec || null;
+        bodyHtml = `
+            <div class="wns-editor-grid">
+                ${editorFieldHtml('物品名称', 'name', it.name)}
+                ${editorFieldHtml('数量', 'count', it.count ?? 1, { type: 'number', min: 1 })}
+                ${editorFieldHtml('参考价值 (通用点)', 'price', it.price ?? 0, { type: 'number', min: 0 })}
+                ${editorSelectHtml('稀有度', 'rarity', it.rarity, rarities)}
+                ${editorSelectHtml('系统分类', 'category', it.category, ITEM_CATEGORIES, { span2: true })}
+                ${editorTextareaHtml('物品介绍/描述', 'desc', it.desc || '')}
+            </div>
+            <div class="wns-editor-section">📜 MVU 规范参数</div>
+            <div class="wns-editor-grid">
+                ${editorFieldHtml('MVU 物品分类', 'mvuCategory', spec.category || '', { placeholder: '如：武器防具 / 医疗药品 / 其他杂物' })}
+                ${editorFieldHtml('单件重量 (kg)', 'mvuWeight', spec.weight ?? '', { type: 'number', min: 0, step: '0.01' })}
+                ${editorFieldHtml('标签 (逗号分隔)', 'tags', Array.isArray(spec.tags) ? spec.tags.join(', ') : '', { span2: true })}
+                ${editorTextareaHtml('效果条目 (每行 "效果名: 描述")', 'effects', formatEffectsForInput(spec.effects))}
+            </div>
+            ${bSpec ? `
+                <div class="wns-editor-section">🏗️ 建筑投放信标参数 (buildingSpec)</div>
+                <div class="wns-editor-grid">
+                    ${editorFieldHtml('建筑名称', 'bldName', bSpec.name || '')}
+                    ${editorFieldHtml('建筑类型', 'bldType', bSpec.type || '')}
+                    ${editorFieldHtml('所在地', 'bldLocation', bSpec.location || '')}
+                    ${editorFieldHtml('容量 (人)', 'bldCapacity', bSpec.capacity ?? 0, { type: 'number', min: 0 })}
+                    ${editorFieldHtml('供能', 'bldPower', bSpec.power || '', { span2: true })}
+                    ${editorFieldHtml('供水', 'bldWater', bSpec.water || '', { span2: true })}
+                    ${editorFieldHtml('防御', 'bldDefense', bSpec.defense || '', { span2: true })}
+                    ${editorFieldHtml('设施清单', 'bldFacilities', bSpec.facilities || '', { span2: true })}
+                    ${editorFieldHtml('选址要求', 'bldSiteReq', bSpec.siteRequirement || '', { span2: true })}
+                </div>
+            ` : ''}
+        `;
+    } else if (editor.kind === 'blueprint') {
+        const bp = (state.blueprints || []).find((b) => b.id === editor.id);
+        if (!bp) return '';
+        title = `✏️ 编辑图纸配方 · ${bp.targetName}`;
+        const spec = bp.mvuSpec || {};
+        bodyHtml = `
+            <div class="wns-editor-grid">
+                ${editorFieldHtml('成品名称', 'targetName', bp.targetName)}
+                ${editorFieldHtml('制造成本 (通用点)', 'craftCost', bp.craftCost ?? 50, { type: 'number', min: 0 })}
+                ${editorSelectHtml('稀有度', 'rarity', bp.rarity, rarities)}
+                ${editorSelectHtml('成品分类', 'targetCategory', bp.targetCategory, ITEM_CATEGORIES)}
+                ${editorTextareaHtml('图纸/成品介绍', 'desc', bp.desc || '')}
+                ${editorFieldHtml('MVU 标签 (逗号分隔)', 'tags', Array.isArray(spec.tags) ? spec.tags.join(', ') : '', { span2: true })}
+                ${editorTextareaHtml('MVU 效果条目 (每行 "效果名: 描述")', 'effects', formatEffectsForInput(spec.effects))}
+            </div>
+        `;
+    } else if (editor.kind === 'shop-item') {
+        const item = state.customShopItems.find((x) => x.id === editor.id)
+            || (state.supplyCatalog || []).find((x) => x.id === editor.id);
+        if (!item) return '';
+        title = `✏️ 编辑商城商品 · ${item.name}`;
+        const spec = item.mvuSpec || {};
+        bodyHtml = `
+            <div class="wns-editor-grid">
+                ${editorFieldHtml('商品名称', 'name', item.name)}
+                ${editorFieldHtml('售价 (通用点)', 'price', item.price ?? 10, { type: 'number', min: 1 })}
+                ${editorFieldHtml('单次采购数量', 'packQty', item.packQty ?? 1, { type: 'number', min: 1 })}
+                ${editorSelectHtml('稀有度', 'rarity', item.rarity, rarities)}
+                ${editorSelectHtml('商品分类', 'category', item.category, ITEM_CATEGORIES, { span2: true })}
+                ${editorTextareaHtml('商品介绍/描述', 'desc', item.desc || '')}
+                ${editorFieldHtml('MVU 标签 (逗号分隔)', 'tags', Array.isArray(spec.tags) ? spec.tags.join(', ') : '', { span2: true })}
+                ${editorTextareaHtml('MVU 效果条目 (每行 "效果名: 描述")', 'effects', formatEffectsForInput(spec.effects))}
+            </div>
+        `;
+    } else if (editor.kind === 'shelter') {
+        const sh = (mvuDigest?.shelters || []).find((s) => s.name === editor.name);
+        if (!sh) return '';
+        title = `✏️ 编辑庇护所 · ${sh.name}`;
+        bodyHtml = `
+            <div class="wns-editor-grid">
+                ${editorFieldHtml('庇护所名称', 'name', sh.name)}
+                ${editorFieldHtml('建筑类型', 'type', sh.type || '')}
+                ${editorFieldHtml('所在地', 'location', sh.location || '', { span2: true })}
+                ${editorFieldHtml('容量 (人)', 'capacity', sh.capacity ?? 0, { type: 'number', min: 0 })}
+                ${editorFieldHtml('完整度 (%)', 'condition', sh.condition ?? 100, { type: 'number', min: 0, max: 100 })}
+                ${editorFieldHtml('建筑状态', 'status', sh.status || '完好', { span2: true })}
+                ${editorTextareaHtml('⚡ 供能', 'power', sh.power || '')}
+                ${editorTextareaHtml('💧 供水', 'water', sh.water || '')}
+                ${editorTextareaHtml('🛡️ 防御', 'defense', sh.defense || '')}
+                ${editorTextareaHtml('🧰 设施', 'facilities', sh.facilities || '')}
+            </div>
+        `;
+    } else if (editor.kind === 'camp-building') {
+        const b = (mvuDigest?.camp?.buildings || []).find((x) => x.name === editor.name);
+        if (!b) return '';
+        title = `✏️ 编辑营地建筑 · ${b.name}`;
+        bodyHtml = `
+            <div class="wns-editor-grid">
+                ${editorFieldHtml('建筑名称', 'name', b.name)}
+                ${editorFieldHtml('建筑类型', 'type', b.type || '')}
+                ${editorFieldHtml('等级 (Lv)', 'level', b.level ?? 1, { type: 'number', min: 1 })}
+                ${editorFieldHtml('完整度 (%)', 'condition', b.condition ?? 100, { type: 'number', min: 0, max: 100 })}
+                ${editorFieldHtml('建筑状态', 'status', b.status || '完好', { span2: true })}
+                ${editorTextareaHtml('建筑效果', 'effect', b.effect || '')}
+                ${editorTextareaHtml('建筑描述', 'desc', b.desc || '')}
+            </div>
+        `;
+    } else if (editor.kind === 'quest') {
+        const q = state.quests.find((x) => (editor.id && x.id === editor.id) || x.name === editor.name);
+        if (!q) return '';
+        title = `✏️ 编辑系统任务 · ${q.name}`;
+        bodyHtml = `
+            <div class="wns-editor-grid">
+                ${editorFieldHtml('任务标题', 'name', q.name)}
+                ${editorFieldHtml('任务类型', 'type', q.type || '支线任务')}
+                ${editorTextareaHtml('任务要求/简介', 'desc', q.desc || '')}
+                ${editorFieldHtml('当前进度', 'progressText', q.progressText || '')}
+                ${editorFieldHtml('变量AI记录备注', 'progressNote', q.progressNote || '')}
+                ${editorFieldHtml('奖励经验', 'rewardExp', q.rewards?.exp ?? 0, { type: 'number', min: 0 })}
+                ${editorFieldHtml('奖励通用点', 'rewardPoints', q.rewards?.points ?? 0, { type: 'number', min: 0 })}
+                ${editorFieldHtml('奖励属性点', 'rewardAttrPoints', q.rewards?.attrPoints ?? 0, { type: 'number', min: 0 })}
+            </div>
+        `;
+    } else if (editor.kind === 'achievement') {
+        const a = state.achievements.find((x) => (editor.id && x.id === editor.id) || x.name === editor.name);
+        if (!a) return '';
+        title = `✏️ 编辑系统成就 · ${a.name}`;
+        bodyHtml = `
+            <div class="wns-editor-grid">
+                ${editorFieldHtml('成就名称', 'name', a.name, { span2: true })}
+                ${editorTextareaHtml('成就介绍', 'desc', a.desc || '')}
+                ${editorFieldHtml('达成条件', 'conditionText', a.conditionText || '', { span2: true })}
+                ${editorFieldHtml('当前进度', 'progressText', a.progressText || '')}
+                ${editorFieldHtml('变量AI记录备注', 'progressNote', a.progressNote || '')}
+                ${editorFieldHtml('奖励经验', 'rewardExp', a.rewards?.exp ?? 0, { type: 'number', min: 0 })}
+                ${editorFieldHtml('奖励通用点', 'rewardPoints', a.rewards?.points ?? 0, { type: 'number', min: 0 })}
+                ${editorFieldHtml('奖励属性点', 'rewardAttrPoints', a.rewards?.attrPoints ?? 0, { type: 'number', min: 0 })}
+                ${editorFieldHtml('奖励称号', 'rewardTitle', a.rewards?.title || '')}
+            </div>
+        `;
+    }
+
+    if (!bodyHtml) return '';
+
+    return `
+        <div class="wns-editor-backdrop" role="presentation">
+            <div class="wns-editor-dialog" id="wns-editor-form" role="dialog" aria-label="${escapeHtml(title)}">
+                <div class="wns-editor-header">
+                    <span class="wns-card-title">${escapeHtml(title)}</span>
+                    <button class="wns-close-btn" data-action="close-editor">关闭</button>
+                </div>
+                <div class="wns-editor-body">
+                    ${bodyHtml}
+                </div>
+                <div class="wns-editor-footer">
+                    <button class="wns-btn" data-action="close-editor">取消</button>
+                    <button class="wns-btn emerald" data-action="save-editor">💾 保存修改</button>
+                </div>
+            </div>
+        </div>
+    `;
+}
+
+function readEditorFormValues(modal) {
+    const form = modal?.querySelector('#wns-editor-form');
+    const values = {};
+    if (!form) return values;
+    form.querySelectorAll('[data-field]').forEach((el) => {
+        const key = el.dataset.field;
+        if (!key) return;
+        values[key] = el.type === 'checkbox' ? el.checked : el.value;
+    });
+    return values;
+}
+
+async function saveActiveEditor(modal) {
+    if (!activeEditor) return;
+    const state = getState();
+    const v = readEditorFormValues(modal);
+    const kind = activeEditor.kind;
+    const ctx = getSTContext();
+    let mvuDirty = false;
+    let mvuRec = null;
+    const ensureMvuRec = () => {
+        if (!mvuRec) mvuRec = findLatestMvuRecord(ctx);
+        return mvuRec;
+    };
+
+    let toastMsg = '修改已保存。';
+
+    if (kind === 'host') {
+        state.hostName = String(v.hostName || state.hostName || '宿主').trim() || '宿主';
+        state.level = Math.max(1, Math.floor(Number(v.level) || 1));
+        state.points = Math.max(0, Math.floor(Number(v.points) || 0));
+        state.exp = Math.max(0, Math.floor(Number(v.exp) || 0));
+        state.freeAttrPoints = Math.max(0, Math.floor(Number(v.freeAttrPoints) || 0));
+        state.totalKills = Math.max(0, Math.floor(Number(v.totalKills) || 0));
+        const newTitle = String(v.equippedTitle || '').trim();
+        if (newTitle) {
+            if (!state.titles.includes(newTitle)) state.titles.push(newTitle);
+            state.equippedTitle = newTitle;
+        }
+        const rec = ensureMvuRec();
+        if (rec) {
+            const special = {};
+            for (const k of ['S', 'P', 'E', 'C', 'I', 'A', 'L']) {
+                if (v[`sp_${k}`] !== undefined && v[`sp_${k}`] !== '') {
+                    special[k] = Number(v[`sp_${k}`]);
+                }
+            }
+            const core = {};
+            for (const ck of ['hp_current', 'hp_max', 'stamina_current', 'stamina_max', 'sanity_current', 'sanity_max']) {
+                if (v[ck] !== undefined && v[ck] !== '') core[ck] = Number(v[ck]);
+            }
+            const res = editMvuHostStats(rec.bundle.stat_data, state, { special, core });
+            if (res.ok) mvuDirty = true;
+            if (newTitle) {
+                syncActiveTitleToMvu(rec.bundle.stat_data, state);
+                mvuDirty = true;
+            }
+        }
+        addLog(state, 'system', `宿主数值已手动修改并保存（Lv.${state.level}，通用点 ${state.points}，经验 ${state.exp}）。`);
+        toastMsg = '宿主数值与属性已保存！';
+    } else if (kind === 'skill') {
+        const sk = state.skills.find((s) => s.id === activeEditor.id);
+        if (!sk) return;
+        const oldName = sk.name;
+        const newName = String(v.name || oldName).trim() || oldName;
+        sk.name = newName;
+        sk.level = Math.max(1, Math.floor(Number(v.level) || 1));
+        sk.rarity = RARITY_META[v.rarity] ? v.rarity : sk.rarity;
+        sk.category = SKILL_CATEGORIES[v.category] ? v.category : sk.category;
+        sk.desc = String(v.desc ?? '').trim();
+        sk.mvuSpec = sk.mvuSpec && typeof sk.mvuSpec === 'object' ? sk.mvuSpec : {};
+        sk.mvuSpec.cost = String(v.cost ?? '').trim();
+        sk.mvuSpec.tags = parseTagsInput(v.tags);
+        sk.mvuSpec.effects = parseEffectsInput(v.effects);
+        if (v.syncMvu) {
+            const rec = ensureMvuRec();
+            if (rec) {
+                if (newName !== oldName && rec.bundle.stat_data?.['技能']?.[oldName]) {
+                    delete rec.bundle.stat_data['技能'][oldName];
+                }
+                const mRes = materializeSkillToMvu(rec.bundle.stat_data, sk);
+                if (mRes.ok) mvuDirty = true;
+            }
+        }
+        addLog(state, 'system', `已编辑系统技能【${sk.name}】Lv.${sk.level}。`);
+        toastMsg = `已保存技能【${sk.name}】${mvuDirty ? '并同步至 MVU' : ''}！`;
+    } else if (kind === 'mvu-skill') {
+        const rec = ensureMvuRec();
+        if (!rec) {
+            showToast('未检测到角色卡 MVU 数据，无法保存。', '【提示】');
+            return;
+        }
+        const res = editMvuNativeSkill(rec.bundle.stat_data, state, activeEditor.name, {
+            name: v.name,
+            level: Number(v.level),
+            category: v.category,
+            type: v.type,
+            cost: v.cost,
+            desc: v.desc,
+            tags: parseTagsInput(v.tags),
+            effects: parseEffectsInput(v.effects),
+        });
+        if (!res.ok) {
+            showToast(res.reason || '保存失败', '【提示】');
+            return;
+        }
+        mvuDirty = true;
+        toastMsg = res.message;
+    } else if (kind === 'mvu-trait') {
+        const rec = ensureMvuRec();
+        if (!rec) {
+            showToast('未检测到角色卡 MVU 数据，无法保存。', '【提示】');
+            return;
+        }
+        const res = editMvuCustomTrait(rec.bundle.stat_data, state, activeEditor.name, {
+            tier: Number(v.tier),
+            attrMod: v.attrMod,
+            combatEffect: v.combatEffect,
+            desc: v.desc,
+        });
+        if (!res.ok) {
+            showToast(res.reason || '保存失败', '【提示】');
+            return;
+        }
+        mvuDirty = true;
+        toastMsg = res.message;
+    } else if (kind === 'bag-item') {
+        const it = state.inventory.find((x) => x.id === activeEditor.id);
+        if (!it) return;
+        it.name = String(v.name || it.name).trim() || it.name;
+        it.count = Math.max(1, Math.floor(Number(v.count) || 1));
+        it.price = Math.max(0, Math.floor(Number(v.price) || 0));
+        it.rarity = RARITY_META[v.rarity] ? v.rarity : it.rarity;
+        it.category = ITEM_CATEGORIES.includes(v.category) ? v.category : it.category;
+        it.desc = String(v.desc ?? '').trim();
+        const tags = parseTagsInput(v.tags);
+        const effects = parseEffectsInput(v.effects);
+        const mvuCat = String(v.mvuCategory ?? '').trim();
+        const mvuW = v.mvuWeight !== '' && v.mvuWeight !== undefined ? Math.max(0, Number(v.mvuWeight) || 0) : null;
+        if (it.mvuSpec || tags.length > 0 || Object.keys(effects).length > 0 || mvuCat || mvuW !== null) {
+            it.mvuSpec = it.mvuSpec && typeof it.mvuSpec === 'object' ? it.mvuSpec : {};
+            if (mvuCat) it.mvuSpec.category = mvuCat;
+            if (mvuW !== null) it.mvuSpec.weight = mvuW;
+            it.mvuSpec.tags = tags;
+            it.mvuSpec.effects = effects;
+        }
+        if (it.buildingSpec) {
+            it.buildingSpec.name = String(v.bldName || it.buildingSpec.name || '').trim();
+            it.buildingSpec.type = String(v.bldType ?? it.buildingSpec.type ?? '').trim();
+            it.buildingSpec.location = String(v.bldLocation ?? it.buildingSpec.location ?? '').trim();
+            it.buildingSpec.capacity = Math.max(0, Math.floor(Number(v.bldCapacity) || 0));
+            it.buildingSpec.power = String(v.bldPower ?? '').trim();
+            it.buildingSpec.water = String(v.bldWater ?? '').trim();
+            it.buildingSpec.defense = String(v.bldDefense ?? '').trim();
+            it.buildingSpec.facilities = String(v.bldFacilities ?? '').trim();
+            it.buildingSpec.siteRequirement = String(v.bldSiteReq ?? '').trim();
+        }
+        addLog(state, 'system', `已修改背包物品【${it.name}】×${it.count}。`);
+        toastMsg = `已保存物品【${it.name}】！`;
+    } else if (kind === 'blueprint') {
+        const bp = (state.blueprints || []).find((b) => b.id === activeEditor.id);
+        if (!bp) return;
+        bp.targetName = String(v.targetName || bp.targetName).trim() || bp.targetName;
+        bp.craftCost = Math.max(0, Math.floor(Number(v.craftCost) || 0));
+        bp.rarity = RARITY_META[v.rarity] ? v.rarity : bp.rarity;
+        bp.targetCategory = ITEM_CATEGORIES.includes(v.targetCategory) ? v.targetCategory : bp.targetCategory;
+        bp.desc = String(v.desc ?? '').trim();
+        const tags = parseTagsInput(v.tags);
+        const effects = parseEffectsInput(v.effects);
+        if (bp.mvuSpec || tags.length > 0 || Object.keys(effects).length > 0) {
+            bp.mvuSpec = bp.mvuSpec && typeof bp.mvuSpec === 'object' ? bp.mvuSpec : {};
+            bp.mvuSpec.tags = tags;
+            bp.mvuSpec.effects = effects;
+        }
+        addLog(state, 'system', `已修改图纸【${bp.targetName}】。`);
+        toastMsg = `已保存图纸【${bp.targetName}】！`;
+    } else if (kind === 'shop-item') {
+        const item = state.customShopItems.find((x) => x.id === activeEditor.id)
+            || (state.supplyCatalog || []).find((x) => x.id === activeEditor.id);
+        if (!item) return;
+        item.name = String(v.name || item.name).trim() || item.name;
+        item.price = Math.max(1, Math.floor(Number(v.price) || 1));
+        item.packQty = Math.max(1, Math.floor(Number(v.packQty) || 1));
+        item.rarity = RARITY_META[v.rarity] ? v.rarity : item.rarity;
+        item.category = ITEM_CATEGORIES.includes(v.category) ? v.category : item.category;
+        item.desc = String(v.desc ?? '').trim();
+        const tags = parseTagsInput(v.tags);
+        const effects = parseEffectsInput(v.effects);
+        if (item.mvuSpec || tags.length > 0 || Object.keys(effects).length > 0) {
+            item.mvuSpec = item.mvuSpec && typeof item.mvuSpec === 'object' ? item.mvuSpec : {};
+            item.mvuSpec.tags = tags;
+            item.mvuSpec.effects = effects;
+        }
+        addLog(state, 'system', `已修改商城商品【${item.name}】。`);
+        toastMsg = `已保存商品【${item.name}】！`;
+    } else if (kind === 'shelter') {
+        const rec = ensureMvuRec();
+        if (!rec) {
+            showToast('未检测到角色卡 MVU 数据，无法保存。', '【提示】');
+            return;
+        }
+        const res = editMvuShelter(rec.bundle.stat_data, state, activeEditor.name, {
+            name: v.name,
+            type: v.type,
+            location: v.location,
+            capacity: Number(v.capacity),
+            condition: Number(v.condition),
+            status: v.status,
+            power: v.power,
+            water: v.water,
+            defense: v.defense,
+            facilities: v.facilities,
+        });
+        if (!res.ok) {
+            showToast(res.reason || '保存失败', '【提示】');
+            return;
+        }
+        mvuDirty = true;
+        toastMsg = res.message;
+    } else if (kind === 'camp-building') {
+        const rec = ensureMvuRec();
+        if (!rec) {
+            showToast('未检测到角色卡 MVU 数据，无法保存。', '【提示】');
+            return;
+        }
+        const res = editMvuCampBuilding(rec.bundle.stat_data, state, activeEditor.name, {
+            name: v.name,
+            type: v.type,
+            level: Number(v.level),
+            condition: Number(v.condition),
+            status: v.status,
+            effect: v.effect,
+            desc: v.desc,
+        });
+        if (!res.ok) {
+            showToast(res.reason || '保存失败', '【提示】');
+            return;
+        }
+        mvuDirty = true;
+        toastMsg = res.message;
+    } else if (kind === 'quest') {
+        const q = state.quests.find((x) => (activeEditor.id && x.id === activeEditor.id) || x.name === activeEditor.name);
+        if (!q) return;
+        q.name = String(v.name || q.name).trim() || q.name;
+        q.type = String(v.type || q.type || '支线任务').trim();
+        q.desc = String(v.desc ?? '').trim();
+        q.progressText = String(v.progressText ?? '').trim();
+        q.progressNote = String(v.progressNote ?? '').trim();
+        q.rewards = q.rewards && typeof q.rewards === 'object' ? q.rewards : {};
+        q.rewards.exp = Math.max(0, Math.floor(Number(v.rewardExp) || 0));
+        q.rewards.points = Math.max(0, Math.floor(Number(v.rewardPoints) || 0));
+        q.rewards.attrPoints = Math.max(0, Math.floor(Number(v.rewardAttrPoints) || 0));
+        const rec = ensureMvuRec();
+        if (rec) {
+            syncQuestsAndAchievementsToMvu(rec.bundle.stat_data, state);
+            mvuDirty = true;
+        }
+        addLog(state, 'system', `已修改任务【${q.name}】。`);
+        toastMsg = `已保存任务【${q.name}】！`;
+    } else if (kind === 'achievement') {
+        const a = state.achievements.find((x) => (activeEditor.id && x.id === activeEditor.id) || x.name === activeEditor.name);
+        if (!a) return;
+        a.name = String(v.name || a.name).trim() || a.name;
+        a.desc = String(v.desc ?? '').trim();
+        a.conditionText = String(v.conditionText ?? '').trim();
+        a.progressText = String(v.progressText ?? '').trim();
+        a.progressNote = String(v.progressNote ?? '').trim();
+        a.rewards = a.rewards && typeof a.rewards === 'object' ? a.rewards : {};
+        a.rewards.exp = Math.max(0, Math.floor(Number(v.rewardExp) || 0));
+        a.rewards.points = Math.max(0, Math.floor(Number(v.rewardPoints) || 0));
+        a.rewards.attrPoints = Math.max(0, Math.floor(Number(v.rewardAttrPoints) || 0));
+        const rTitle = String(v.rewardTitle ?? '').trim();
+        if (rTitle) a.rewards.title = rTitle;
+        else delete a.rewards.title;
+        const rec = ensureMvuRec();
+        if (rec) {
+            syncQuestsAndAchievementsToMvu(rec.bundle.stat_data, state);
+            mvuDirty = true;
+        }
+        addLog(state, 'system', `已修改成就【${a.name}】。`);
+        toastMsg = `已保存成就【${a.name}】！`;
+    }
+
+    if (mvuDirty && mvuRec) {
+        await commitMvuRecord(mvuRec, ctx);
+    }
+    await persistState();
+    activeEditor = null;
+    renderModal();
+    showToast(toastMsg, '【已保存】');
+}
+
 // ==================== 交互事件委托 ====================
 
 async function handleModalClick(e) {
+    if (e.target.classList?.contains('wns-editor-backdrop')) {
+        activeEditor = null;
+        renderModal();
+        return;
+    }
+
     const target = e.target.closest('[data-action], [data-tab]');
     if (!target) {
         if (e.target.id === 'st-wn-sys-modal') closeModal();
@@ -1636,6 +2283,21 @@ async function handleModalClick(e) {
     switch (action) {
         case 'close':
             closeModal();
+            return;
+        case 'open-editor':
+            activeEditor = {
+                kind: target.dataset.editKind || '',
+                id: target.dataset.editId || '',
+                name: target.dataset.editName || '',
+            };
+            renderModal();
+            return;
+        case 'close-editor':
+            activeEditor = null;
+            renderModal();
+            return;
+        case 'save-editor':
+            await saveActiveEditor(document.getElementById('st-wn-sys-modal'));
             return;
         case 'reset-win-pos': {
             const settings = getGlobalSettings();

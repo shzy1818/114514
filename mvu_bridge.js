@@ -3394,3 +3394,182 @@ export function syncActiveTitleToMvu(statData, sysState) {
     statData['特质']['自定义详情'] = customDetails;
     return { ok: true, title: eff.title, traitKey, effect: eff };
 }
+
+/** 直接修改 MVU 宿主的 SPECIAL 七维与核心状态数值 */
+export function editMvuHostStats(statData, sysState, patch = {}) {
+    if (!isJmzqStatData(statData)) return { ok: false, reason: '当前对话未检测到《缄默之秋3.5》MVU 数据' };
+
+    if (patch.special && typeof patch.special === 'object') {
+        statData.SPECIAL = statData.SPECIAL || {};
+        for (const k of ['S', 'P', 'E', 'C', 'I', 'A', 'L']) {
+            const v = Number(patch.special[k]);
+            if (Number.isFinite(v) && v >= 0) {
+                statData.SPECIAL[k] = Math.floor(v);
+            }
+        }
+    }
+
+    if (patch.core && typeof patch.core === 'object') {
+        statData['核心状态'] = statData['核心状态'] || {};
+        const core = statData['核心状态'];
+        const maxKeys = ['hp_max', 'stamina_max', 'sanity_max'];
+        const curKeys = ['hp_current', 'stamina_current', 'sanity_current'];
+        for (const mk of maxKeys) {
+            const v = Number(patch.core[mk]);
+            if (Number.isFinite(v)) core[mk] = Math.max(1, Math.floor(v));
+        }
+        for (const ck of curKeys) {
+            const v = Number(patch.core[ck]);
+            if (Number.isFinite(v)) core[ck] = Math.max(0, Math.floor(v));
+        }
+    }
+
+    const msg = '已直接修改并保存 MVU 宿主属性/核心状态数值。';
+    if (sysState) addLog(sysState, 'system', msg);
+    return { ok: true, message: msg };
+}
+
+/** 直接修改 MVU 角色卡原生技能或已同步技能（支持改名） */
+export function editMvuNativeSkill(statData, sysState, oldName, patch = {}) {
+    if (!isJmzqStatData(statData)) return { ok: false, reason: '当前对话未检测到《缄默之秋3.5》MVU 数据' };
+    const skillsMap = statData['技能'];
+    if (!skillsMap || typeof skillsMap !== 'object' || !skillsMap[oldName]) {
+        return { ok: false, reason: `MVU /技能 中未找到【${oldName}】` };
+    }
+
+    const prevRaw = skillsMap[oldName];
+    const existing = (prevRaw && typeof prevRaw === 'object')
+        ? prevRaw
+        : { level: Number(prevRaw) || 1, category: '生存专业', type: '被动', cost: '', tags: [], effects: {}, desc: '' };
+
+    const newName = String(patch.name || oldName).trim() || oldName;
+    const nextLevel = Math.max(1, Math.floor(Number(patch.level ?? existing.level) || 1));
+    const nextCategory = ['战斗技能', '生存专业', '战术招式'].includes(patch.category)
+        ? patch.category
+        : (existing.category || '生存专业');
+    const nextType = patch.type === '主动' ? '主动' : (patch.type === '被动' ? '被动' : (existing.type || '被动'));
+    const nextCost = patch.cost !== undefined ? String(patch.cost).trim() : String(existing.cost || '').trim();
+    const nextDesc = patch.desc !== undefined ? String(patch.desc).trim() : String(existing.desc || existing['描述'] || '').trim();
+    const nextTags = Array.isArray(patch.tags) ? patch.tags.map((t) => String(t).trim()).filter(Boolean) : (Array.isArray(existing.tags) ? existing.tags : []);
+    const nextEffects = patch.effects && typeof patch.effects === 'object' && !Array.isArray(patch.effects)
+        ? patch.effects
+        : (existing.effects && typeof existing.effects === 'object' ? existing.effects : {});
+
+    const updated = {
+        ...existing,
+        level: nextLevel,
+        category: nextCategory,
+        type: nextType,
+        cost: nextCost,
+        desc: nextDesc,
+        tags: nextTags,
+        effects: nextEffects,
+    };
+
+    if (newName !== oldName) {
+        delete skillsMap[oldName];
+    }
+    skillsMap[newName] = updated;
+
+    const msg = newName !== oldName
+        ? `已修改 MVU 技能【${oldName}】→【${newName}】（Lv.${nextLevel}）。`
+        : `已修改并保存 MVU 技能【${newName}】（Lv.${nextLevel}）。`;
+    if (sysState) addLog(sysState, 'system', msg);
+    return { ok: true, name: newName, message: msg };
+}
+
+/** 直接修改 MVU 自定义异能/特质 */
+export function editMvuCustomTrait(statData, sysState, traitKey, patch = {}) {
+    if (!isJmzqStatData(statData)) return { ok: false, reason: '当前对话未检测到《缄默之秋3.5》MVU 数据' };
+    statData['特质'] = statData['特质'] || { 正面: [], 负面: [], 中性: [], 自定义: [], 自定义详情: {} };
+    statData['特质']['自定义详情'] = statData['特质']['自定义详情'] || {};
+    const detail = (statData['特质']['自定义详情'][traitKey] && typeof statData['特质']['自定义详情'][traitKey] === 'object')
+        ? statData['特质']['自定义详情'][traitKey]
+        : {};
+
+    if (patch.desc !== undefined) detail['描述'] = String(patch.desc).trim();
+    if (patch.attrMod !== undefined) detail['属性修正'] = String(patch.attrMod).trim();
+    if (patch.combatEffect !== undefined) detail['战斗常驻效果'] = String(patch.combatEffect).trim();
+    statData['特质']['自定义详情'][traitKey] = detail;
+
+    if (patch.tier != null && sysState) {
+        sysState.mvuTraitTiers = sysState.mvuTraitTiers || {};
+        sysState.mvuTraitTiers[traitKey] = Math.max(1, Math.floor(Number(patch.tier) || 1));
+    }
+
+    const msg = `已修改并保存 MVU 特质/异能【${traitKey}】。`;
+    if (sysState) addLog(sysState, 'system', msg);
+    return { ok: true, message: msg };
+}
+
+/** 直接修改 MVU 个人庇护所（/建筑，支持改名并同步 /营地/建筑） */
+export function editMvuShelter(statData, sysState, oldName, patch = {}) {
+    if (!isJmzqStatData(statData)) return { ok: false, reason: '当前对话未检测到《缄默之秋3.5》MVU 数据' };
+    const bldMap = statData['建筑'];
+    const sh = bldMap?.[oldName];
+    if (!sh || typeof sh !== 'object') {
+        return { ok: false, reason: `MVU /建筑 中未找到庇护所【${oldName}】` };
+    }
+
+    const newName = String(patch.name || oldName).trim() || oldName;
+    if (patch.type !== undefined) sh.type = String(patch.type).trim();
+    if (patch.location !== undefined) sh.location = String(patch.location).trim();
+    if (patch.capacity != null) sh.capacity = Math.max(0, Math.floor(Number(patch.capacity) || 0));
+    if (patch.condition != null) sh.condition = clamp(Math.floor(Number(patch.condition) || 0), 0, 100);
+    if (patch.status !== undefined) sh.status = String(patch.status).trim();
+    if (patch.power !== undefined) sh.power = String(patch.power).trim();
+    if (patch.water !== undefined) sh.water = String(patch.water).trim();
+    if (patch.defense !== undefined) sh.defense = String(patch.defense).trim();
+    if (patch.facilities !== undefined) sh.facilities = String(patch.facilities).trim();
+
+    if (newName !== oldName) {
+        delete bldMap[oldName];
+        bldMap[newName] = sh;
+    }
+
+    const campBldMap = statData['营地']?.['建筑'];
+    if (campBldMap && campBldMap[oldName] && typeof campBldMap[oldName] === 'object') {
+        const cb = campBldMap[oldName];
+        cb.condition = sh.condition;
+        cb.status = sh.status;
+        if (newName !== oldName) {
+            delete campBldMap[oldName];
+            campBldMap[newName] = cb;
+        }
+    }
+
+    const msg = newName !== oldName
+        ? `已修改庇护所【${oldName}】→【${newName}】。`
+        : `已修改并保存庇护所【${newName}】参数。`;
+    if (sysState) addLog(sysState, 'system', msg);
+    return { ok: true, name: newName, message: msg };
+}
+
+/** 直接修改 MVU 营地建筑（/营地/建筑，支持改名） */
+export function editMvuCampBuilding(statData, sysState, oldName, patch = {}) {
+    if (!isJmzqStatData(statData)) return { ok: false, reason: '当前对话未检测到《缄默之秋3.5》MVU 数据' };
+    const campBldMap = statData['营地']?.['建筑'];
+    const b = campBldMap?.[oldName];
+    if (!b || typeof b !== 'object') {
+        return { ok: false, reason: `MVU /营地/建筑 中未找到设施【${oldName}】` };
+    }
+
+    const newName = String(patch.name || oldName).trim() || oldName;
+    if (patch.type !== undefined) b['类型'] = String(patch.type).trim();
+    if (patch.level != null) b['等级'] = Math.max(1, Math.floor(Number(patch.level) || 1));
+    if (patch.condition != null) b.condition = clamp(Math.floor(Number(patch.condition) || 0), 0, 100);
+    if (patch.status !== undefined) b.status = String(patch.status).trim();
+    if (patch.effect !== undefined) b['效果'] = String(patch.effect).trim();
+    if (patch.desc !== undefined) b['描述'] = String(patch.desc).trim();
+
+    if (newName !== oldName) {
+        delete campBldMap[oldName];
+        campBldMap[newName] = b;
+    }
+
+    const msg = newName !== oldName
+        ? `已修改营地建筑【${oldName}】→【${newName}】。`
+        : `已修改并保存营地建筑【${newName}】参数。`;
+    if (sysState) addLog(sysState, 'system', msg);
+    return { ok: true, name: newName, message: msg };
+}
