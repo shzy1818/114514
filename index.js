@@ -2098,6 +2098,16 @@ async function saveActiveEditor(modal) {
         it.rarity = RARITY_META[v.rarity] ? v.rarity : it.rarity;
         it.category = ITEM_CATEGORIES.includes(v.category) ? v.category : it.category;
         it.desc = String(v.desc ?? '').trim();
+        if (it.effect && typeof it.effect === 'object') {
+            if (it.effect.kind === 'learnSkill') {
+                it.effect.skillName = it.name;
+                it.effect.desc = it.desc;
+                it.effect.rarity = it.rarity;
+                it.effect.skillCategory = it.category === '被动技能' ? 'passive' : it.category === '异能血统' ? 'ability' : 'active';
+            } else if ('desc' in it.effect) {
+                it.effect.desc = it.desc;
+            }
+        }
         const tags = parseTagsInput(v.tags);
         const effects = parseEffectsInput(v.effects);
         const mvuCat = String(v.mvuCategory ?? '').trim();
@@ -2149,6 +2159,16 @@ async function saveActiveEditor(modal) {
         item.rarity = RARITY_META[v.rarity] ? v.rarity : item.rarity;
         item.category = ITEM_CATEGORIES.includes(v.category) ? v.category : item.category;
         item.desc = String(v.desc ?? '').trim();
+        if (item.effect && typeof item.effect === 'object') {
+            if (item.effect.kind === 'learnSkill') {
+                item.effect.skillName = item.name;
+                item.effect.desc = item.desc;
+                item.effect.rarity = item.rarity;
+                item.effect.skillCategory = item.category === '被动技能' ? 'passive' : item.category === '异能血统' ? 'ability' : 'active';
+            } else if ('desc' in item.effect) {
+                item.effect.desc = item.desc;
+            }
+        }
         const tags = parseTagsInput(v.tags);
         const effects = parseEffectsInput(v.effects);
         if (item.mvuSpec || tags.length > 0 || Object.keys(effects).length > 0) {

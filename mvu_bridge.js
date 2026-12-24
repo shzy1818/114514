@@ -2222,6 +2222,26 @@ function inferArcBlueprintMaterials(targetName, targetCategory, desc, scale = 1)
     return { genericCategory, materials, totalKg };
 }
 
+function correctWeaponCategory(name, category, tags) {
+    const tStr = Array.isArray(tags) ? tags.map((t) => String(t || '')).join(' ') : String(tags || '');
+    const nStr = String(name || '');
+    if (category !== '武器弹药' && (/(?:^|\s)(?:武器|热兵器|长枪|手枪|近战)(?:\s|$)/.test(tStr)
+        || /(机枪|步枪|手枪|霰弹枪|狙击枪|冲锋枪|激光枪|等离子枪|电磁枪|榴弹发射器|火箭筒|迫击炮|火炮|喷火器|机枪塔|手雷|地雷|震撼弹)/.test(nStr))) {
+        return '武器弹药';
+    }
+    return category;
+}
+
+function normalizeWeaponEmoji(name, category, tags, rawEmoji) {
+    const tStr = Array.isArray(tags) ? tags.map((t) => String(t || '')).join(' ') : String(tags || '');
+    const nStr = String(name || '');
+    const isGun = (category === '武器弹药' || /(?:热兵器|长枪|手枪)/.test(tStr))
+        && /(枪|榴弹发射器|火箭筒|迫击炮|火炮|喷火器|机枪塔|加特林|电磁炮|离子炮)/.test(nStr)
+        && !/(电池|弹匣|弹药|子弹|炮弹|榴弹$)/.test(nStr);
+    if (isGun) return '🔫';
+    return rawEmoji || '';
+}
+
     // 3. 制造图纸 -> 同时写入 /可制造/产物/{targetName}（生产工作台）与 /图谱库/{targetName}（质形重构异能制造）
     if (cat === '制造图纸') {
         const spec = item.blueprintSpec || {};
@@ -2237,9 +2257,10 @@ function inferArcBlueprintMaterials(targetName, targetCategory, desc, scale = 1)
         const finalWeight = rawSpec?.weight && Number(rawSpec.weight) > 0
             ? Number(rawSpec.weight)
             : Math.round(finalMaterials.reduce((s, m) => s + (Number(m.KG) || 0), 0) * 1000) / 1000;
-        const finalCategory = MVU_VALID_ITEM_CATEGORIES.includes(rawSpec?.category)
+        const rawCategory = MVU_VALID_ITEM_CATEGORIES.includes(rawSpec?.category)
             ? rawSpec.category
             : fallbackMeta.genericCategory;
+        const finalCategory = correctWeaponCategory(targetName, rawCategory, rawSpec?.tags);
 
         let savedMvuSpec = null;
         if (rawSpec) {
@@ -2248,7 +2269,7 @@ function inferArcBlueprintMaterials(targetName, targetCategory, desc, scale = 1)
                 category: finalCategory,
                 slot: MVU_VALID_SLOTS.includes(rawSpec.slot) ? rawSpec.slot : '',
                 weight: finalWeight,
-                emoji: rawSpec.emoji || '',
+                emoji: normalizeWeaponEmoji(targetName, finalCategory, cleanTags, rawSpec.emoji || ''),
                 tags: cleanTags,
                 effects: cleanEffects,
                 ...(rawSpec.ammo_caliber ? { ammo_caliber: rawSpec.ammo_caliber, ammo_max: Number(rawSpec.ammo_max) || 10 } : {}),
@@ -2393,7 +2414,7 @@ function inferArcBlueprintMaterials(targetName, targetCategory, desc, scale = 1)
         && ((Array.isArray(item.mvuSpec.tags) && item.mvuSpec.tags.length > 0)
             || (item.mvuSpec.effects && Object.keys(item.mvuSpec.effects).length > 0))) {
         const spec = item.mvuSpec;
-        const validCat = inferMvuItemCategory(spec.category, cat, item.name, item.desc, spec.tags);
+        const validCat = correctWeaponCategory(item.name, inferMvuItemCategory(spec.category, cat, item.name, item.desc, spec.tags), spec.tags);
         const validSlot = MVU_VALID_SLOTS.includes(spec.slot) ? spec.slot : '';
         const { tags: cleanTags, effects: cleanEffects } = sanitizeMvuTagsAndEffects(spec.tags, spec.effects);
         const hasAoeTag = cleanTags.some((t) => /^(?:范围|群体)\s*[:：]?/.test(String(t || '')));
@@ -2401,7 +2422,7 @@ function inferArcBlueprintMaterials(targetName, targetCategory, desc, scale = 1)
             cleanTags.push('范围: 近距(2)+圆(敌方)');
         }
         const obj = {
-            emoji: spec.emoji || (validCat === '武器弹药' ? '⚔️' : validCat === '护甲衣物' ? '🛡️' : validCat === '医疗药品' ? '💊' : '📦'),
+            emoji: normalizeWeaponEmoji(item.name, validCat, cleanTags, spec.emoji || (validCat === '武器弹药' ? '⚔️' : validCat === '护甲衣物' ? '🛡️' : validCat === '医疗药品' ? '💊' : '📦')),
             count: qty,
             quality,
             origin,
@@ -2718,11 +2739,12 @@ function inferArcBlueprintMaterials(targetName, targetCategory, desc, scale = 1)
     if (cat === '主动技能' || cat === '被动技能' || cat === '异能血统') {
         const skCat = cat === '被动技能' ? 'passive' : cat === '异能血统' ? 'ability' : 'active';
         return materializeSkillToMvu(statData, {
-            name: item.effect?.skillName || item.name,
+            name: item.name || item.effect?.skillName,
             category: skCat,
             rarity: item.rarity,
             level: 1,
             desc: item.desc,
+            mvuSpec: item.mvuSpec || null,
         });
     }
 

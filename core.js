@@ -1058,11 +1058,16 @@ export function useInventoryItem(state, itemId, { location = '' } = {}) {
         const res = resetAttributes(state);
         msg = res.message;
     } else if (eff.kind === 'learnSkill') {
+        const resolvedCat = item.category === '被动技能' || String(item.type || '').includes('被动')
+            ? 'passive'
+            : (item.category === '异能血统' || String(item.type || '').includes('异能')
+                ? 'ability'
+                : (eff.skillCategory || 'active'));
         const res = learnOrUpgradeSkill(state, {
-            name: eff.skillName || item.name,
-            category: eff.skillCategory || (item.category === '被动技能' || item.type.includes('被动') ? 'passive' : item.category === '异能血统' || item.type.includes('异能') ? 'ability' : 'active'),
-            rarity: eff.rarity || item.rarity,
-            desc: eff.desc || item.desc,
+            name: item.name || eff.skillName,
+            category: resolvedCat,
+            rarity: item.rarity || eff.rarity,
+            desc: item.desc || eff.desc,
             mvuSpec: item.mvuSpec || null,
         });
         msg = res.message;
