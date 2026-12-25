@@ -831,24 +831,62 @@ export function getNegativeTraitSpecialRefund(traitName, statData) {
     return refund;
 }
 
+function extractPassiveFlatStatBonuses(statData) {
+    let hpMax = 0;
+    let staMax = 0;
+    let sanMax = 0;
+    let loadMax = 0;
+    const skillsMap = statData?.['技能'];
+    if (!skillsMap || typeof skillsMap !== 'object' || Array.isArray(skillsMap)) {
+        return { hpMax, staMax, sanMax, loadMax };
+    }
+    for (const sk of Object.values(skillsMap)) {
+        if (!sk || typeof sk !== 'object' || sk.type !== '被动') continue;
+        const effText = sk.effects && typeof sk.effects === 'object' ? Object.values(sk.effects).join('\n') : '';
+        const text = effText || String(sk.desc || '');
+        const combo = text.match(/(?:生命|HP)\s*\/\s*(?:体力|STA)\s*\/\s*(?:精神|SAN)上限\s*\+\s*(\d+)/i);
+        if (combo) {
+            const v = Number(combo[1]) || 0;
+            hpMax += v;
+            staMax += v;
+            sanMax += v;
+        } else {
+            const hpM = text.match(/(?:生命|HP)上限\s*\+\s*(\d+)/i);
+            const staM = text.match(/(?:体力|STA)上限\s*\+\s*(\d+)/i);
+            const sanM = text.match(/(?:精神|SAN)上限\s*\+\s*(\d+)/i);
+            if (hpM) hpMax += Number(hpM[1]) || 0;
+            if (staM) staMax += Number(staM[1]) || 0;
+            if (sanM) sanMax += Number(sanM[1]) || 0;
+        }
+        const loadM = text.match(/负重上限\s*\+\s*(\d+(?:\.\d+)?)\s*(?:kg|公斤)?/i);
+        if (loadM) loadMax += Number(loadM[1]) || 0;
+    }
+    return { hpMax, staMax, sanMax, loadMax };
+}
+
 function syncCoreMaxBySpecial(statData, changedKeys) {
     const keys = Array.isArray(changedKeys) ? changedKeys : [];
     const core = statData?.['核心状态'];
     const sp = statData?.SPECIAL;
     if (!sp) return;
+    const flat = extractPassiveFlatStatBonuses(statData);
     if (core && keys.includes('E')) {
-        const newMax = Math.max(50, 100 + (Number(sp.E) || 0) * 5);
-        const delta = newMax - (Number(core.hp_max) || 100);
-        core.hp_max = newMax;
-        core.stamina_max = newMax;
-        if (delta > 0) {
-            core.hp_current = Math.min(newMax, (Number(core.hp_current) || 0) + delta);
-            core.stamina_current = Math.min(newMax, (Number(core.stamina_current) || 0) + delta);
+        const newHpMax = Math.max(50, 100 + (Number(sp.E) || 0) * 5 + flat.hpMax);
+        const hpDelta = newHpMax - (Number(core.hp_max) || 100);
+        core.hp_max = newHpMax;
+        if (hpDelta > 0) {
+            core.hp_current = Math.min(newHpMax, (Number(core.hp_current) || 0) + hpDelta);
+        }
+        const newStaMax = Math.max(50, 100 + (Number(sp.E) || 0) * 5 + flat.staMax);
+        const staDelta = newStaMax - (Number(core.stamina_max) || 100);
+        core.stamina_max = newStaMax;
+        if (staDelta > 0) {
+            core.stamina_current = Math.min(newStaMax, (Number(core.stamina_current) || 0) + staDelta);
         }
     }
     if (core && keys.includes('L')) {
         const penalty = Math.max(0, Math.round(Number(core.sanity_max_penalty) || 0));
-        const newSanMax = Math.max(25, Math.max(50, 100 + (Number(sp.L) || 0) * 5) - penalty);
+        const newSanMax = Math.max(25, Math.max(50, 100 + (Number(sp.L) || 0) * 5) - penalty + flat.sanMax);
         const delta = newSanMax - (Number(core.sanity_max) || 100);
         core.sanity_max = newSanMax;
         if (delta > 0) {
@@ -874,7 +912,7 @@ function syncCoreMaxBySpecial(statData, changedKeys) {
         };
         const backBonus = maxCarryInSlot('背负');
         const rigBonus = Math.max(maxCarryInSlot('躯干'), maxCarryInSlot('腰胯'));
-        const maxWeight = Math.round((baseCap + backBonus + rigBonus) * 100) / 100;
+        const maxWeight = Math.round((baseCap + backBonus + rigBonus + flat.loadMax) * 100) / 100;
         load['负重上限_kg'] = maxWeight;
         const curWeight = Number(load['当前总重_kg']) || 0;
         const weightPct = maxWeight > 0 ? Math.round((curWeight / maxWeight) * 1000) / 10 : 0;
@@ -1828,6 +1866,79 @@ export function materializeSkillToMvu(statData, skill) {
         const catStr = ['战斗技能', '生存专业', '战术招式'].includes(spec.skillCategory)
             ? spec.skillCategory
             : (isPassive ? '战斗技能' : '战术招式');
+
+        const effectEntries = Object.entries(effects || {});
+        const passiveEntries = [];
+        const activeEntries = [];
+        for (const [ek, ev] of effectEntries) {
+            const text = String(ev || '');
+            if (/\[\s*消耗\s*[:：]\s*([^\]]+)\]/.test(text)) {
+                activeEntries.push([ek, text]);
+            } else if (/常驻被动|被动/.test(ek) || /\[\s*常驻被动\s*\]/.test(text) || isPassive) {
+                passiveEntries.push([ek, text]);
+            } else {
+                activeEntries.push([ek, text]);
+            }
+        }
+
+        // 若同时包含常驻被动与独立主动招式（或包含多个主动子招式），拆分为：1个常驻被动血统 + N个独立主动技能
+        if (activeEntries.length >= 1 && (passiveEntries.length >= 1 || activeEntries.length >= 2)) {
+            if (passiveEntries.length >= 1) {
+                const passiveEffects = {};
+                for (const [ek, ev] of passiveEntries) {
+                    passiveEffects[ek] = scalePassiveEffectText(ev, sysLv);
+                }
+                const nextPassiveTags = Array.from(new Set([
+                    ...tags.filter((t) => !/^系统阶位\s*:/.test(t)),
+                    '常驻被动',
+                    `系统阶位: Lv.${sysLv}`,
+                ]));
+                const scaledDesc = scalePassiveEffectText(skill.desc || '', sysLv);
+                statData['技能'][skill.name] = {
+                    level: lv,
+                    category: '战斗技能',
+                    type: '被动',
+                    cost: '',
+                    tags: nextPassiveTags,
+                    effects: passiveEffects,
+                    desc: `【系统${isAbility ? '血统' : '被动'}·${skill.rarity || '稀有'} Lv.${sysLv}】${scaledDesc}`,
+                };
+            }
+            const parentAttrTags = tags.filter((t) => /^关联属性\s*[:：]/.test(t));
+            const splitNames = [];
+            for (const [subName, subVal] of activeEntries) {
+                const costMatch = String(subVal).match(/\[\s*消耗\s*[:：]\s*([^\]]+)\]/);
+                const ownCost = costMatch ? costMatch[1].trim() : '动作: 8体力';
+                const bracketTags = [];
+                for (const bm of String(subVal).matchAll(/\[(自身|单体[^\]]*|范围\s*[:：][^\]]+|有效距离\s*[:：][^\]]+)\]/g)) {
+                    bracketTags.push(bm[1].trim());
+                }
+                const subTags = Array.from(new Set([
+                    ...parentAttrTags,
+                    ...bracketTags,
+                    `源自: ${skill.name}`,
+                    `系统阶位: Lv.${sysLv}`,
+                ]));
+                statData['技能'][subName] = {
+                    level: lv,
+                    category: '战术招式',
+                    type: '主动',
+                    cost: ownCost,
+                    tags: subTags,
+                    effects: { [subName]: String(subVal).trim() },
+                    desc: `【系统主动招式·源自${skill.name} Lv.${sysLv}】${String(subVal).trim()}`,
+                };
+                splitNames.push(subName);
+            }
+            applySkillAbilityTraitAndSpecial(statData, skill, sysLv, lv, isAbility);
+            syncCoreMaxBySpecial(statData, ['S', 'E', 'L']);
+            return {
+                ok: true,
+                targetPath: `/技能/${skill.name}`,
+                message: `【${skill.name}】已拆分为常驻被动与 ${splitNames.length} 个独立主动招式（${splitNames.join('、')}）写入 MVU！`,
+            };
+        }
+
         if (isPassive) {
             const passiveEffects = {};
             const baseEff = Object.keys(effects).length > 0 ? effects : { [skill.name]: skill.desc || '系统按主卡规范预生成的被动技能' };
@@ -1847,9 +1958,15 @@ export function materializeSkillToMvu(statData, skill) {
                 effects: passiveEffects,
                 desc: `【系统被动·${skill.rarity || '稀有'} Lv.${sysLv}】${scaledDesc}`,
             };
+            applySkillAbilityTraitAndSpecial(statData, skill, sysLv, lv, isAbility);
+            syncCoreMaxBySpecial(statData, ['S', 'E', 'L']);
+            return { ok: true, targetPath: `/技能/${skill.name}`, message: `【${skill.name}】(MVU Lv.${lv}·已按主卡规范预生成) 已写入 MVU 技能栏！` };
         } else {
+            const firstEffCost = effectEntries.length > 0
+                ? String(effectEntries[0][1] || '').match(/\[\s*消耗\s*[:：]\s*([^\]]+)\]/)?.[1]?.trim() || ''
+                : '';
             const rawExistingSlot = String(existing?.cost || '').match(/^(动作|攻击)\s*[:：]/)?.[1] || '';
-            const rawSpecCost = String(spec.cost || existing?.cost || '动作: 8体力');
+            const rawSpecCost = String(spec.cost || firstEffCost || existing?.cost || '动作: 8体力');
             const baseCost = rawExistingSlot && /^(动作|攻击)\s*[:：]/.test(rawSpecCost)
                 ? rawSpecCost.replace(/^(动作|攻击)\s*[:：]/, `${rawExistingSlot}:`)
                 : rawSpecCost;
