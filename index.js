@@ -1646,6 +1646,34 @@ function parseTagsInput(raw) {
         .filter(Boolean);
 }
 
+function formatAttrBonusesForInput(bonuses) {
+    if (!bonuses || typeof bonuses !== 'object') return '';
+    return Object.entries(bonuses)
+        .filter(([, v]) => Number(v) > 0)
+        .map(([k, v]) => `${DEFAULT_ATTRIBUTES[k]?.name || k}+${v}`)
+        .join(', ');
+}
+
+function parseAttrBonusesInput(raw) {
+    const out = {};
+    const nameToKey = {};
+    for (const [k, meta] of Object.entries(DEFAULT_ATTRIBUTES)) {
+        if (meta?.name) nameToKey[meta.name] = k;
+        nameToKey[k.toLowerCase()] = k;
+    }
+    const tokens = String(raw || '').split(/[,，、\n]+/).map((s) => s.trim()).filter(Boolean);
+    for (const tok of tokens) {
+        const m = tok.match(/^(.+?)\s*[:：+]\s*(-?\d+(?:\.\d+)?)$/);
+        if (!m) continue;
+        const rawName = m[1].trim();
+        const val = Math.floor(Number(m[2]) || 0);
+        if (val <= 0) continue;
+        const key = nameToKey[rawName] || nameToKey[rawName.toLowerCase()] || rawName;
+        out[key] = val;
+    }
+    return out;
+}
+
 function formatEffectsForInput(effects) {
     if (!effects || typeof effects !== 'object' || Array.isArray(effects)) return '';
     return Object.entries(effects)
@@ -1766,6 +1794,7 @@ function renderEditorOverlay(state, editor) {
             <div class="wns-editor-grid">
                 ${editorFieldHtml('消耗 (cost)', 'cost', spec.cost || '', { span2: true, placeholder: '如：动作: 15体力 / 被动无消耗' })}
                 ${editorFieldHtml('标签 (逗号分隔)', 'tags', Array.isArray(spec.tags) ? spec.tags.join(', ') : '', { span2: true })}
+                ${editorFieldHtml('属性加成词条 (如: 力量+10, 敏捷+8)', 'attrBonuses', formatAttrBonusesForInput(it.attrBonuses), { span2: true })}
                 ${editorTextareaHtml('效果条目 (每行 "效果名: 描述")', 'effects', formatEffectsForInput(spec.effects))}
                 ${mvuDigest ? `
                     <label style="grid-column:1 / -1;display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;">
@@ -1823,6 +1852,7 @@ function renderEditorOverlay(state, editor) {
                 ${editorFieldHtml('MVU 物品分类', 'mvuCategory', spec.category || '', { placeholder: '如：武器防具 / 医疗药品 / 其他杂物' })}
                 ${editorFieldHtml('单件重量 (kg)', 'mvuWeight', spec.weight ?? '', { type: 'number', min: 0, step: '0.01' })}
                 ${editorFieldHtml('标签 (逗号分隔)', 'tags', Array.isArray(spec.tags) ? spec.tags.join(', ') : '', { span2: true })}
+                ${editorFieldHtml('属性加成词条 (如: 力量+10, 敏捷+8)', 'attrBonuses', formatAttrBonusesForInput(it.attrBonuses), { span2: true })}
                 ${editorTextareaHtml('效果条目 (每行 "效果名: 描述")', 'effects', formatEffectsForInput(spec.effects))}
             </div>
             ${bSpec ? `
@@ -1853,6 +1883,7 @@ function renderEditorOverlay(state, editor) {
                 ${editorSelectHtml('成品分类', 'targetCategory', bp.targetCategory, ITEM_CATEGORIES)}
                 ${editorTextareaHtml('图纸/成品介绍', 'desc', bp.desc || '')}
                 ${editorFieldHtml('MVU 标签 (逗号分隔)', 'tags', Array.isArray(spec.tags) ? spec.tags.join(', ') : '', { span2: true })}
+                ${editorFieldHtml('属性加成词条 (如: 力量+10, 敏捷+8)', 'attrBonuses', formatAttrBonusesForInput(bp.attrBonuses), { span2: true })}
                 ${editorTextareaHtml('MVU 效果条目 (每行 "效果名: 描述")', 'effects', formatEffectsForInput(spec.effects))}
             </div>
         `;
@@ -1867,10 +1898,13 @@ function renderEditorOverlay(state, editor) {
                 ${editorFieldHtml('商品名称', 'name', item.name)}
                 ${editorFieldHtml('售价 (通用点)', 'price', item.price ?? 10, { type: 'number', min: 1 })}
                 ${editorFieldHtml('单次采购数量', 'packQty', item.packQty ?? 1, { type: 'number', min: 1 })}
+                ${editorFieldHtml('限购上限 (0=不限购)', 'limit', item.limit ?? 0, { type: 'number', min: 0 })}
+                ${editorFieldHtml('已购次数 (清0可重新购买)', 'boughtCount', state.shopPurchaseCounts?.[item.id] || 0, { type: 'number', min: 0 })}
                 ${editorSelectHtml('稀有度', 'rarity', item.rarity, rarities)}
-                ${editorSelectHtml('商品分类', 'category', item.category, ITEM_CATEGORIES, { span2: true })}
+                ${editorSelectHtml('商品分类', 'category', item.category, ITEM_CATEGORIES)}
                 ${editorTextareaHtml('商品介绍/描述', 'desc', item.desc || '')}
                 ${editorFieldHtml('MVU 标签 (逗号分隔)', 'tags', Array.isArray(spec.tags) ? spec.tags.join(', ') : '', { span2: true })}
+                ${editorFieldHtml('属性加成词条 (如: 力量+10, 敏捷+8)', 'attrBonuses', formatAttrBonusesForInput(item.attrBonuses), { span2: true })}
                 ${editorTextareaHtml('MVU 效果条目 (每行 "效果名: 描述")', 'effects', formatEffectsForInput(spec.effects))}
             </div>
         `;
@@ -2130,6 +2164,7 @@ async function saveActiveEditor(modal) {
             it.buildingSpec.facilities = String(v.bldFacilities ?? '').trim();
             it.buildingSpec.siteRequirement = String(v.bldSiteReq ?? '').trim();
         }
+        it.attrBonuses = parseAttrBonusesInput(v.attrBonuses);
         addLog(state, 'system', `已修改背包物品【${it.name}】×${it.count}。`);
         toastMsg = `已保存物品【${it.name}】！`;
     } else if (kind === 'blueprint') {
@@ -2147,6 +2182,7 @@ async function saveActiveEditor(modal) {
             bp.mvuSpec.tags = tags;
             bp.mvuSpec.effects = effects;
         }
+        bp.attrBonuses = parseAttrBonusesInput(v.attrBonuses);
         addLog(state, 'system', `已修改图纸【${bp.targetName}】。`);
         toastMsg = `已保存图纸【${bp.targetName}】！`;
     } else if (kind === 'shop-item') {
@@ -2156,6 +2192,12 @@ async function saveActiveEditor(modal) {
         item.name = String(v.name || item.name).trim() || item.name;
         item.price = Math.max(1, Math.floor(Number(v.price) || 1));
         item.packQty = Math.max(1, Math.floor(Number(v.packQty) || 1));
+        item.limit = Math.max(0, Math.floor(Number(v.limit) || 0));
+        const newBought = Math.max(0, Math.floor(Number(v.boughtCount) || 0));
+        state.shopPurchaseCounts = state.shopPurchaseCounts || {};
+        if (newBought <= 0) delete state.shopPurchaseCounts[item.id];
+        else state.shopPurchaseCounts[item.id] = newBought;
+        item.attrBonuses = parseAttrBonusesInput(v.attrBonuses);
         item.rarity = RARITY_META[v.rarity] ? v.rarity : item.rarity;
         item.category = ITEM_CATEGORIES.includes(v.category) ? v.category : item.category;
         item.desc = String(v.desc ?? '').trim();
