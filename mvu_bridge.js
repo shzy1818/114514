@@ -832,10 +832,11 @@ export function getNegativeTraitSpecialRefund(traitName, statData) {
 }
 
 function syncCoreMaxBySpecial(statData, changedKeys) {
+    const keys = Array.isArray(changedKeys) ? changedKeys : [];
     const core = statData?.['核心状态'];
     const sp = statData?.SPECIAL;
-    if (!core || !sp) return;
-    if (changedKeys.includes('E')) {
+    if (!sp) return;
+    if (core && keys.includes('E')) {
         const newMax = Math.max(50, 100 + (Number(sp.E) || 0) * 5);
         const delta = newMax - (Number(core.hp_max) || 100);
         core.hp_max = newMax;
@@ -845,13 +846,44 @@ function syncCoreMaxBySpecial(statData, changedKeys) {
             core.stamina_current = Math.min(newMax, (Number(core.stamina_current) || 0) + delta);
         }
     }
-    if (changedKeys.includes('L')) {
-        const newSanMax = Math.max(50, 100 + (Number(sp.L) || 0) * 5);
+    if (core && keys.includes('L')) {
+        const penalty = Math.max(0, Math.round(Number(core.sanity_max_penalty) || 0));
+        const newSanMax = Math.max(25, Math.max(50, 100 + (Number(sp.L) || 0) * 5) - penalty);
         const delta = newSanMax - (Number(core.sanity_max) || 100);
         core.sanity_max = newSanMax;
         if (delta > 0) {
             core.sanity_current = Math.min(newSanMax, (Number(core.sanity_current) || 0) + delta);
         }
+    }
+    const load = statData?.['_负载'];
+    if (load && typeof load === 'object' && (keys.includes('S') || keys.includes('E'))) {
+        const S = Number(sp.S) || 0;
+        const E = Number(sp.E) || 0;
+        const baseCap = Math.max(10, 25 + 2.5 * S + 1.5 * E);
+        const eq = statData?.['装备'];
+        const maxCarryInSlot = (slotName) => {
+            const slotMap = eq?.[slotName];
+            if (!slotMap || typeof slotMap !== 'object' || Array.isArray(slotMap)) return 0;
+            let best = 0;
+            for (const it of Object.values(slotMap)) {
+                if (!it || typeof it !== 'object' || Array.isArray(it)) continue;
+                if (Math.max(0, Math.round(Number(it.count ?? 1))) <= 0) continue;
+                best = Math.max(best, Math.max(0, Number(it.carry_bonus) || 0));
+            }
+            return best;
+        };
+        const backBonus = maxCarryInSlot('背负');
+        const rigBonus = Math.max(maxCarryInSlot('躯干'), maxCarryInSlot('腰胯'));
+        const maxWeight = Math.round((baseCap + backBonus + rigBonus) * 100) / 100;
+        load['负重上限_kg'] = maxWeight;
+        const curWeight = Number(load['当前总重_kg']) || 0;
+        const weightPct = maxWeight > 0 ? Math.round((curWeight / maxWeight) * 1000) / 10 : 0;
+        load['负重率_pct'] = weightPct;
+        load['负重档位'] = weightPct <= 50 ? '舒适'
+            : weightPct <= 80 ? '轻载'
+            : weightPct <= 100 ? '中载'
+            : weightPct <= 130 ? '重度超重'
+            : '极限超重';
     }
 }
 
@@ -976,26 +1008,8 @@ export function allocateMvuSpecial(statData, sysState, spKey, amount = 1) {
     sysState.freeAttrPoints -= actualAdd;
     statData.SPECIAL[spKey] = curVal + actualAdd;
 
-    // 同步按卡内公式重算上限
-    const core = statData['核心状态'];
-    if (spKey === 'E' && core) {
-        const newMax = Math.max(50, 100 + statData.SPECIAL.E * 5);
-        const delta = newMax - (Number(core.hp_max) || 100);
-        core.hp_max = newMax;
-        core.stamina_max = newMax;
-        if (delta > 0) {
-            core.hp_current = Math.min(newMax, (Number(core.hp_current) || 0) + delta);
-            core.stamina_current = Math.min(newMax, (Number(core.stamina_current) || 0) + delta);
-        }
-    }
-    if (spKey === 'L' && core) {
-        const newSanMax = Math.max(50, 100 + statData.SPECIAL.L * 5);
-        const delta = newSanMax - (Number(core.sanity_max) || 100);
-        core.sanity_max = newSanMax;
-        if (delta > 0) {
-            core.sanity_current = Math.min(newSanMax, (Number(core.sanity_current) || 0) + delta);
-        }
-    }
+    // 同步按卡内公式重算上限与负重
+    syncCoreMaxBySpecial(statData, [spKey]);
 
     const spMeta = JMZQ_SPECIAL_KEYS.find((s) => s.key === spKey);
     const msg = `消耗 ${actualAdd} 自由属性点，MVU【${spMeta?.name || spKey} (${spKey})】提升至 ${statData.SPECIAL[spKey]}！`;
@@ -1703,6 +1717,52 @@ function resolveSkillSpecialMap(attrBonuses) {
     return out;
 }
 
+function applySkillAbilityTraitAndSpecial(statData, skill, sysLv, lv, isAbility) {
+    const customSpecialMap = resolveSkillSpecialMap(skill?.attrBonuses);
+    const hasCustomSpecial = Object.keys(customSpecialMap).length > 0;
+    if (!isAbility && !hasCustomSpecial) return;
+
+    statData['特质'] = statData['特质'] || { 正面: [], 负面: [], 中性: [], 自定义: [], 自定义详情: {} };
+    statData['特质']['自定义'] = Array.isArray(statData['特质']['自定义']) ? statData['特质']['自定义'] : [];
+    statData['特质']['自定义详情'] = statData['特质']['自定义详情'] || {};
+
+    const traitKey = `[系统异能]${skill.name}`;
+    if (!statData['特质']['自定义'].includes(traitKey)) {
+        statData['特质']['自定义'].push(traitKey);
+    }
+    const prevDetail = statData['特质']['自定义详情'][traitKey];
+    const prevApplied = (prevDetail && typeof prevDetail._appliedSpecial === 'object') ? prevDetail._appliedSpecial : {};
+    const nextSpecialMap = hasCustomSpecial
+        ? customSpecialMap
+        : {
+            L: clamp(1 + Math.floor(sysLv / 2), 1, 6),
+            P: clamp(1 + Math.floor(sysLv / 4), 1, 4),
+        };
+    const modStr = Object.entries(nextSpecialMap).map(([k, v]) => `${k}:+${v}`).join(', ');
+    if (hasCustomSpecial) {
+        statData.SPECIAL = statData.SPECIAL || {};
+        const changedKeys = [];
+        for (const spKey of ['S', 'P', 'E', 'C', 'I', 'A', 'L']) {
+            const targetVal = Number(nextSpecialMap[spKey]) || 0;
+            const oldVal = Number(prevApplied[spKey]) || 0;
+            const delta = targetVal - oldVal;
+            if (delta !== 0) {
+                statData.SPECIAL[spKey] = Math.max(0, Math.floor((Number(statData.SPECIAL[spKey]) || 0) + delta));
+                changedKeys.push(spKey);
+            }
+        }
+        if (changedKeys.length > 0) {
+            syncCoreMaxBySpecial(statData, changedKeys);
+        }
+    }
+    statData['特质']['自定义详情'][traitKey] = {
+        描述: skill.desc || '宿主通过万界至高系统觉醒的超凡异能。',
+        属性修正: modStr,
+        战斗常驻效果: `解锁${isAbility ? '异能血统' : '技能'}【${skill.name}】(MVU Lv.${lv}${hasCustomSpecial ? ` · ${modStr}` : ''})`,
+        ...(hasCustomSpecial ? { _appliedSpecial: { ...nextSpecialMap } } : {}),
+    };
+}
+
 export function materializeSkillToMvu(statData, skill) {
     if (!isJmzqStatData(statData) || !skill?.name) return { ok: false, reason: '无效的 MVU 状态或技能' };
     statData['技能'] = statData['技能'] || {};
@@ -1812,20 +1872,7 @@ export function materializeSkillToMvu(statData, skill) {
                 desc: `【系统${isAbility ? '异能' : '战技'}·${skill.rarity || '稀有'} Lv.${sysLv}】${skill.desc || ''}`,
             };
         }
-        if (isAbility) {
-            statData['特质'] = statData['特质'] || { 正面: [], 负面: [], 中性: [], 自定义: [], 自定义详情: {} };
-            const traitKey = `[系统异能]${skill.name}`;
-            if (!statData['特质']['自定义'].includes(traitKey)) {
-                statData['特质']['自定义'].push(traitKey);
-            }
-            const modL = clamp(1 + Math.floor(sysLv / 2), 1, 6);
-            const modP = clamp(1 + Math.floor(sysLv / 4), 1, 4);
-            statData['特质']['自定义详情'][traitKey] = {
-                描述: skill.desc || '宿主通过万界至高系统觉醒的超凡异能。',
-                属性修正: `L:${modL},P:${modP}`,
-                战斗常驻效果: `解锁主动异能招式【${skill.name}】(MVU Lv.${lv})`,
-            };
-        }
+        applySkillAbilityTraitAndSpecial(statData, skill, sysLv, lv, isAbility);
         return { ok: true, targetPath: `/技能/${skill.name}`, message: `【${skill.name}】(MVU Lv.${lv}·已按主卡规范预生成) 已写入 MVU 技能栏！` };
     }
 
@@ -1842,6 +1889,7 @@ export function materializeSkillToMvu(statData, skill) {
             },
             desc: `【系统习得·${skill.rarity} Lv.${sysLv}】${skill.desc || ''}`,
         };
+        applySkillAbilityTraitAndSpecial(statData, skill, sysLv, lv, isAbility);
         return { ok: true, targetPath: `/技能/${skill.name}`, message: `被动技能【${skill.name}】(MVU Lv.${lv}·${meta.rank}) 已写入 MVU 技能栏！` };
     }
 
@@ -1875,41 +1923,7 @@ export function materializeSkillToMvu(statData, skill) {
         desc: `【系统${isAbility ? '异能' : '战技'}·${skill.rarity} Lv.${sysLv}】${skill.desc || ''}`,
     };
 
-    const customSpecialMap = resolveSkillSpecialMap(skill.attrBonuses);
-    const hasCustomSpecial = Object.keys(customSpecialMap).length > 0;
-    if (isAbility || hasCustomSpecial) {
-        statData['特质'] = statData['特质'] || { 正面: [], 负面: [], 中性: [], 自定义: [], 自定义详情: {} };
-        const traitKey = `[系统异能]${skill.name}`;
-        if (!statData['特质']['自定义'].includes(traitKey)) {
-            statData['特质']['自定义'].push(traitKey);
-        }
-        const prevDetail = statData['特质']['自定义详情']?.[traitKey];
-        const prevApplied = (prevDetail && typeof prevDetail._appliedSpecial === 'object') ? prevDetail._appliedSpecial : {};
-        const nextSpecialMap = hasCustomSpecial
-            ? customSpecialMap
-            : {
-                L: clamp(1 + Math.floor(sysLv / 2), 1, 6),
-                P: clamp(1 + Math.floor(sysLv / 4), 1, 4),
-            };
-        const modStr = Object.entries(nextSpecialMap).map(([k, v]) => `${k}:+${v}`).join(', ');
-        if (hasCustomSpecial) {
-            statData.SPECIAL = statData.SPECIAL || {};
-            for (const spKey of ['S', 'P', 'E', 'C', 'I', 'A', 'L']) {
-                const targetVal = Number(nextSpecialMap[spKey]) || 0;
-                const oldVal = Number(prevApplied[spKey]) || 0;
-                const delta = targetVal - oldVal;
-                if (delta !== 0) {
-                    statData.SPECIAL[spKey] = Math.max(0, Math.floor((Number(statData.SPECIAL[spKey]) || 0) + delta));
-                }
-            }
-        }
-        statData['特质']['自定义详情'][traitKey] = {
-            描述: skill.desc || '宿主通过万界至高系统觉醒的超凡异能。',
-            属性修正: modStr,
-            战斗常驻效果: `解锁${isAbility ? '异能血统' : '技能'}【${skill.name}】(MVU Lv.${lv}${hasCustomSpecial ? ` · ${modStr}` : ''})`,
-            ...(hasCustomSpecial ? { _appliedSpecial: { ...nextSpecialMap } } : {}),
-        };
-    }
+    applySkillAbilityTraitAndSpecial(statData, skill, sysLv, lv, isAbility);
 
     return { ok: true, targetPath: `/技能/${skill.name}`, message: `【${skill.name}】(MVU Lv.${lv}·威力${power}) 已写入 MVU 技能栏（可在战斗行动选择器中使用）！` };
 }
@@ -3465,14 +3479,22 @@ export function syncActiveTitleToMvu(statData, sysState) {
 export function editMvuHostStats(statData, sysState, patch = {}) {
     if (!isJmzqStatData(statData)) return { ok: false, reason: '当前对话未检测到《缄默之秋3.5》MVU 数据' };
 
+    const changedSpecialKeys = [];
     if (patch.special && typeof patch.special === 'object') {
         statData.SPECIAL = statData.SPECIAL || {};
         for (const k of ['S', 'P', 'E', 'C', 'I', 'A', 'L']) {
             const v = Number(patch.special[k]);
             if (Number.isFinite(v) && v >= 0) {
-                statData.SPECIAL[k] = Math.floor(v);
+                const nextV = Math.floor(v);
+                if (nextV !== Number(statData.SPECIAL[k])) {
+                    changedSpecialKeys.push(k);
+                }
+                statData.SPECIAL[k] = nextV;
             }
         }
+    }
+    if (changedSpecialKeys.length > 0) {
+        syncCoreMaxBySpecial(statData, changedSpecialKeys);
     }
 
     if (patch.core && typeof patch.core === 'object') {
