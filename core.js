@@ -653,7 +653,7 @@ export function normalizeRarity(rawRarity) {
     return map[s] || (RARITY_META[rawRarity] ? rawRarity : '普通');
 }
 
-export function learnOrUpgradeSkill(state, { name, category = 'active', rarity = '普通', desc = '', mvuSpec = null }) {
+export function learnOrUpgradeSkill(state, { name, category = 'active', rarity = '普通', desc = '', mvuSpec = null, attrBonuses = null }) {
     const cleanName = String(name || '').replace(/^【.*?】/, '').trim();
     if (!cleanName) return { ok: false, reason: '技能名称不能为空' };
     const normCat = normalizeSkillCategory(category);
@@ -662,6 +662,9 @@ export function learnOrUpgradeSkill(state, { name, category = 'active', rarity =
 
     if (existing) {
         existing.level = Math.max(1, Math.floor(Number(existing.level) || 1)) + 1;
+        if (attrBonuses && typeof attrBonuses === 'object' && Object.keys(attrBonuses).length > 0) {
+            existing.attrBonuses = deepClone(attrBonuses);
+        }
         const msg = `重复领悟/吸收【${cleanName}】，技能等级直接提升至 Lv.${existing.level}！`;
         addLog(state, 'skill', msg);
         pushPendingAction(state, `宿主【${cleanName}】提升至 Lv.${existing.level}`);
@@ -676,6 +679,7 @@ export function learnOrUpgradeSkill(state, { name, category = 'active', rarity =
         rarity: normRarity,
         level: 1,
         desc: desc || `${SKILL_CATEGORIES[normCat]}，随等级提升威力显著增强。`,
+        attrBonuses: (attrBonuses && typeof attrBonuses === 'object') ? deepClone(attrBonuses) : {},
         mvuSpec: normalizeMvuSpec(mvuSpec),
     };
     state.skills.push(newSkill);
@@ -757,6 +761,15 @@ export function getEffectiveAttributes(state) {
     for (const item of state.inventory || []) {
         if (!item.equipped || !item.attrBonuses) continue;
         for (const [k, v] of Object.entries(item.attrBonuses)) {
+            if (result[k] && Number(v) > 0) {
+                result[k].bonus += Number(v);
+                result[k].total += Number(v);
+            }
+        }
+    }
+    for (const sk of state.skills || []) {
+        if (!sk?.attrBonuses || typeof sk.attrBonuses !== 'object') continue;
+        for (const [k, v] of Object.entries(sk.attrBonuses)) {
             if (result[k] && Number(v) > 0) {
                 result[k].bonus += Number(v);
                 result[k].total += Number(v);
@@ -1068,6 +1081,7 @@ export function useInventoryItem(state, itemId, { location = '' } = {}) {
             category: resolvedCat,
             rarity: item.rarity || eff.rarity,
             desc: item.desc || eff.desc,
+            attrBonuses: item.attrBonuses || null,
             mvuSpec: item.mvuSpec || null,
         });
         msg = res.message;

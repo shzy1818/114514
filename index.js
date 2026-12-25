@@ -884,6 +884,7 @@ function renderSkillsTab(state) {
                                 </div>
                             </div>
                             <div class="wns-muted">${escapeHtml(sk.desc)}</div>
+                            ${formatAttrBonuses(sk.attrBonuses) ? `<div class="wns-bonus-row">${formatAttrBonuses(sk.attrBonuses)}</div>` : ''}
                             ${renderMvuSpecPreview(linkedMvu ? { cost: linkedMvu.cost, skillType: linkedMvu.type, tags: linkedMvu.tags, effects: linkedMvu.effects } : sk.mvuSpec)}
                             <div class="wns-card-header" style="margin-top:auto;">
                                 <span class="wns-muted">升级需 ${cost} 通用经验</span>
@@ -1794,7 +1795,7 @@ function renderEditorOverlay(state, editor) {
             <div class="wns-editor-grid">
                 ${editorFieldHtml('消耗 (cost)', 'cost', spec.cost || '', { span2: true, placeholder: '如：动作: 15体力 / 被动无消耗' })}
                 ${editorFieldHtml('标签 (逗号分隔)', 'tags', Array.isArray(spec.tags) ? spec.tags.join(', ') : '', { span2: true })}
-                ${editorFieldHtml('属性加成词条 (如: 力量+10, 敏捷+8)', 'attrBonuses', formatAttrBonusesForInput(it.attrBonuses), { span2: true })}
+                ${editorFieldHtml('属性加成词条 (如: 力量+10, 敏捷+8)', 'attrBonuses', formatAttrBonusesForInput(sk.attrBonuses), { span2: true })}
                 ${editorTextareaHtml('效果条目 (每行 "效果名: 描述")', 'effects', formatEffectsForInput(spec.effects))}
                 ${mvuDigest ? `
                     <label style="grid-column:1 / -1;display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer;">
@@ -2067,6 +2068,7 @@ async function saveActiveEditor(modal) {
         sk.rarity = RARITY_META[v.rarity] ? v.rarity : sk.rarity;
         sk.category = SKILL_CATEGORIES[v.category] ? v.category : sk.category;
         sk.desc = String(v.desc ?? '').trim();
+        sk.attrBonuses = parseAttrBonusesInput(v.attrBonuses);
         sk.mvuSpec = sk.mvuSpec && typeof sk.mvuSpec === 'object' ? sk.mvuSpec : {};
         sk.mvuSpec.cost = String(v.cost ?? '').trim();
         sk.mvuSpec.tags = parseTagsInput(v.tags);

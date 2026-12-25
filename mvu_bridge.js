@@ -1681,6 +1681,28 @@ function buildQuantitativePassiveSpec(skill, sysLv) {
     };
 }
 
+function resolveSkillSpecialMap(attrBonuses) {
+    if (!attrBonuses || typeof attrBonuses !== 'object') return {};
+    const keyMap = {
+        str: 'S', s: 'S', '力量': 'S',
+        per: 'P', p: 'P', '感知': 'P',
+        vit: 'E', con: 'E', e: 'E', '体质': 'E', '耐力': 'E',
+        cha: 'C', c: 'C', '魅力': 'C',
+        int: 'I', i: 'I', '智力': 'I',
+        agi: 'A', a: 'A', '敏捷': 'A',
+        spi: 'L', luk: 'L', l: 'L', '精神': 'L', '意志': 'L', '幸运': 'L',
+    };
+    const out = {};
+    for (const [rawK, rawV] of Object.entries(attrBonuses)) {
+        const sp = keyMap[String(rawK || '').trim().toLowerCase()] || keyMap[String(rawK || '').trim()];
+        const val = Math.floor(Number(rawV) || 0);
+        if (sp && val > 0) {
+            out[sp] = Math.max(out[sp] || 0, val);
+        }
+    }
+    return out;
+}
+
 export function materializeSkillToMvu(statData, skill) {
     if (!isJmzqStatData(statData) || !skill?.name) return { ok: false, reason: '无效的 MVU 状态或技能' };
     statData['技能'] = statData['技能'] || {};
@@ -1853,18 +1875,39 @@ export function materializeSkillToMvu(statData, skill) {
         desc: `【系统${isAbility ? '异能' : '战技'}·${skill.rarity} Lv.${sysLv}】${skill.desc || ''}`,
     };
 
-    if (isAbility) {
+    const customSpecialMap = resolveSkillSpecialMap(skill.attrBonuses);
+    const hasCustomSpecial = Object.keys(customSpecialMap).length > 0;
+    if (isAbility || hasCustomSpecial) {
         statData['特质'] = statData['特质'] || { 正面: [], 负面: [], 中性: [], 自定义: [], 自定义详情: {} };
         const traitKey = `[系统异能]${skill.name}`;
         if (!statData['特质']['自定义'].includes(traitKey)) {
             statData['特质']['自定义'].push(traitKey);
         }
-        const modL = clamp(1 + Math.floor(sysLv / 2), 1, 6);
-        const modP = clamp(1 + Math.floor(sysLv / 4), 1, 4);
+        const prevDetail = statData['特质']['自定义详情']?.[traitKey];
+        const prevApplied = (prevDetail && typeof prevDetail._appliedSpecial === 'object') ? prevDetail._appliedSpecial : {};
+        const nextSpecialMap = hasCustomSpecial
+            ? customSpecialMap
+            : {
+                L: clamp(1 + Math.floor(sysLv / 2), 1, 6),
+                P: clamp(1 + Math.floor(sysLv / 4), 1, 4),
+            };
+        const modStr = Object.entries(nextSpecialMap).map(([k, v]) => `${k}:+${v}`).join(', ');
+        if (hasCustomSpecial) {
+            statData.SPECIAL = statData.SPECIAL || {};
+            for (const spKey of ['S', 'P', 'E', 'C', 'I', 'A', 'L']) {
+                const targetVal = Number(nextSpecialMap[spKey]) || 0;
+                const oldVal = Number(prevApplied[spKey]) || 0;
+                const delta = targetVal - oldVal;
+                if (delta !== 0) {
+                    statData.SPECIAL[spKey] = Math.max(0, Math.floor((Number(statData.SPECIAL[spKey]) || 0) + delta));
+                }
+            }
+        }
         statData['特质']['自定义详情'][traitKey] = {
             描述: skill.desc || '宿主通过万界至高系统觉醒的超凡异能。',
-            属性修正: `L:${modL},P:${modP}`,
-            战斗常驻效果: `解锁主动异能招式【${skill.name}】(MVU Lv.${lv})`,
+            属性修正: modStr,
+            战斗常驻效果: `解锁${isAbility ? '异能血统' : '技能'}【${skill.name}】(MVU Lv.${lv}${hasCustomSpecial ? ` · ${modStr}` : ''})`,
+            ...(hasCustomSpecial ? { _appliedSpecial: { ...nextSpecialMap } } : {}),
         };
     }
 
@@ -2744,6 +2787,7 @@ function normalizeWeaponEmoji(name, category, tags, rawEmoji) {
             rarity: item.rarity,
             level: 1,
             desc: item.desc,
+            attrBonuses: item.attrBonuses || null,
             mvuSpec: item.mvuSpec || null,
         });
     }
